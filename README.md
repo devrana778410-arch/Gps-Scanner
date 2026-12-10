@@ -1,6 +1,32 @@
-# 📱 Android Zero-Touch Edge Scanner
+# 📱 VT Utility — AIS-140 Data Push & GPS Barcode Scanner (`com.ais140.simulator`)
 
-An offline, zero-latency barcode and QR code scanning pipeline built natively for Android (Termux + Binary Eye).
+An offline-first unified Android field app combining **AIS-140 Multi-Profile Data Push** (`VLTD`, `GPCB`, `CGM`, `PSDN`) with **GPS Tracker Barcode & QR Scanning** (for **Traxsmart** and **GPS Bull** devices), alongside the legacy Termux pipeline (`scanner.py`).
+
+---
+
+## Option 1: Unified Android App — `VT Utility` (`android/`) — Recommended
+
+A single self-contained native Kotlin APK (**Jetpack Compose + CameraX + Bundled ML Kit + Foreground TCP Service**) with **zero external dependencies**.
+
+### Key Capabilities
+* **AIS-140 Multi-Profile Data Push (Default Screen):** Push TCP telemetry to **VLTD** (`commonlayer.parivahan.gov.in:9031` / `:9032` SOS + `$LGN`/`$HEL`/`$PVT`/`$EPB`), **GPCB** (`103.234.162.31:9999`), **CGM** (`103.234.162.150:5001` `$NRM,ROADRPA` XOR + HMAC-SHA256), and **PSDN** (`43.205.159.137:17003`) with 42 Gujarat/DD/DN RTO presets, Google Maps / WhatsApp / `geo:` link extraction, live TX Socket Logs, and a configurable **Auto-Stop Packet Cap** (`100 / 250 / 500 / 1000` presets, default `500`).
+* **Hamburger Navigation Drawer & IMEI Bridge:** Switch between **Data Push (AIS-140)**, **GPS Scanner**, **TX Socket Logs**, **Scan History**, and **Check for Updates**. Tap any scanned row or history entry (`AIS`) or use the in-screen **Pick** button to load an IMEI straight into AIS-140 Data Push.
+* **Same-Frame Multi-Barcode Pairing (0% Cross-Box Mismatch):** Reads `IMEI` + `ICCID` from the exact same camera frame simultaneously across 6 modes (**Pair**, **All 3**, **IMEI**, **ICCID**, **UID**, **Raw**), ignoring website QR links (`https://www.gpsbull.com/`) and `UID` automatically.
+* **Optional 2-Step Buffer + Saved History:** Turn **2-Step** ON for curved/damaged stickers, or let **Copy TSV** / **Share** auto-archive your batch into persistent **Scan History**.
+* **1-Tap In-App Updater + GitHub Actions CI:** Pushes to `main` build `VTUtility.apk` automatically via [`.github/workflows/android-release.yml`](.github/workflows/android-release.yml) and publish to GitHub Releases so **Check for Updates** updates installed phones seamlessly.
+
+### Build Locally
+```bash
+cd android
+./gradlew testDebugUnitTest assembleDebug
+```
+Output APK: `android/app/build/outputs/apk/debug/app-debug.apk`
+
+> **Tip for 1-Tap In-App Updates:** Add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` to GitHub Repository Secrets so CI signs every release APK with the same key.
+
+---
+
+## Option 2: Termux + Binary Eye Pipeline (`scanner.py`)
 
 This architecture bridges physical optical sensors (Binary Eye) to a local, sandboxed Linux userland (Termux) via a loopback network (`127.0.0.1:8080`). It aggregates rapid-fire continuous scans, pairs barcodes for multi-barcode devices, filters noise, deduplicates entries, and pushes a clean, tab-separated block (`IMEI [TAB] ICCID`) directly to your Android clipboard ready for Google Sheets or Excel.
 

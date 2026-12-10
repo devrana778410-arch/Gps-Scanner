@@ -1,2 +1,13 @@
 __pycache__/
 *.pyc
+
+# Android build outputs & local environment
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/*.iml
+android/.idea/
+*.apk
+*.keystore
+*.jks
