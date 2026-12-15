@@ -1,6 +1,8 @@
 package com.devrana.gpsscanner.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -26,8 +28,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
@@ -64,15 +64,12 @@ import com.devrana.gpsscanner.data.AppUpdater
 import com.devrana.gpsscanner.data.PortalAuthExpiredException
 import com.devrana.gpsscanner.data.PortalSession
 import com.devrana.gpsscanner.data.PortalStore
-import com.devrana.gpsscanner.data.SessionStore
 import com.devrana.gpsscanner.data.SimulatorConfigStore
 import com.devrana.gpsscanner.data.SimulatorUiConfig
 import com.devrana.gpsscanner.data.VandeTrackPortalClient
 import com.devrana.gpsscanner.domain.BatchVehicleResolution
 import com.devrana.gpsscanner.domain.PortalFilterEngine
 import com.devrana.gpsscanner.domain.PortalVehicle
-import com.devrana.gpsscanner.domain.ScanParser
-import com.devrana.gpsscanner.domain.ScanSessionEngine
 import com.devrana.gpsscanner.simulator.BatchDeviceTarget
 import com.devrana.gpsscanner.simulator.PacketConfig
 import com.devrana.gpsscanner.simulator.RtoData
@@ -86,7 +83,6 @@ import java.util.Locale
 enum class AppDestination(val title: String, val subtitle: String) {
     SIMULATOR("Data Push (AIS-140)", "VLTD / GPCB / CGM / PSDN"),
     PORTAL("Fleet Vehicles", "VandeTrack IMEI & client filters"),
-    SCANNER("GPS Scanner", "Camera barcode & QR scanner"),
     TX_LOGS("TX Socket Logs", "Live packets & server replies")
 }
 
@@ -99,19 +95,6 @@ fun AppShell(
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var currentDestination by rememberSaveable { mutableStateOf(AppDestination.SIMULATOR) }
-
-    val sessionStore = remember { SessionStore(context.applicationContext) }
-    val engine = remember {
-        ScanSessionEngine().apply {
-            val saved = sessionStore.load()
-            restore(saved.records, saved.history, saved.mode, saved.twoStepEnabled)
-        }
-    }
-    val uiState by engine.state.collectAsStateWithLifecycle()
-
-    LaunchedEffect(uiState.records, uiState.history, uiState.mode, uiState.twoStepEnabled) {
-        sessionStore.save(uiState.records, uiState.history, uiState.mode, uiState.twoStepEnabled)
-    }
 
     val simStore = remember { SimulatorConfigStore(context.applicationContext) }
     var simCfg by remember { mutableStateOf(simStore.load()) }
@@ -147,6 +130,16 @@ fun AppShell(
     var batchProgressText by remember { mutableStateOf<String?>(null) }
     var isFetchingSingleImei by remember { mutableStateOf(false) }
     var singleFetchFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    val verifiedImeiSet = remember(portalVehicles) {
+        portalVehicles.mapNotNull { v ->
+            v.imei.filter { it.isDigit() }.take(15).takeIf { it.length >= 10 }
+        }.toHashSet()
+    }
+    val isSingleImeiVerified = remember(simCfg.imei, verifiedImeiSet) {
+        val clean = simCfg.imei.trim()
+        clean.length >= 10 && verifiedImeiSet.contains(clean)
+    }
 
     LaunchedEffect(portalBaseUrl, portalLastUsername, portalLastSyncMs, portalFilter, portalClients) {
         portalStore.saveConfig(
@@ -203,6 +196,12 @@ fun AppShell(
     val snapshot by snapshotFlow.collectAsStateWithLifecycle()
     val logs by logsFlow.collectAsStateWithLifecycle()
 
+    LaunchedEffect(verifiedImeiSet, simCfg.imei, snapshot.isRunning) {
+        if (!snapshot.isRunning && simCfg.imei.isNotBlank() && !verifiedImeiSet.contains(simCfg.imei.trim())) {
+            simCfg = simCfg.copy(imei = "")
+        }
+    }
+
     LaunchedEffect(simBinder, simCfg, snapshot.isRunning) {
         if (!snapshot.isRunning) {
             simBinder?.updateConfig(simCfg.toPacketConfig())
@@ -218,7 +217,6 @@ fun AppShell(
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    var showHistorySheet by remember { mutableStateOf(false) }
     var updateDialogState by remember { mutableStateOf<UpdateDialogState>(UpdateDialogState.Hidden) }
 
     val triggerUpdateCheck: () -> Unit = {
@@ -235,22 +233,6 @@ fun AppShell(
                 }
             )
         }
-    }
-
-    val sendImeiToSimulator: (String) -> Unit = { imei ->
-        if (snapshot.isRunning) {
-            Toast.makeText(
-                context,
-                "Stop active simulator before changing IMEI ($imei)",
-                Toast.LENGTH_LONG
-            ).show()
-        } else {
-            simCfg = simCfg.copy(imei = imei)
-            simBinder?.updateConfig(simCfg.copy(imei = imei).toPacketConfig())
-            Toast.makeText(context, "Loaded IMEI $imei into AIS-140", Toast.LENGTH_SHORT).show()
-        }
-        showHistorySheet = false
-        currentDestination = AppDestination.SIMULATOR
     }
 
     LaunchedEffect(incomingGeoCoordinates) {
@@ -277,10 +259,6 @@ fun AppShell(
             currentDestination = AppDestination.SIMULATOR
             onConsumeIncomingGeo()
         }
-    }
-
-    val recentImeis = remember(uiState.records, uiState.history) {
-        ScanParser.collectRecentImeis(uiState.records, uiState.history)
     }
 
     val openDrawer: () -> Unit = {
@@ -623,13 +601,12 @@ fun AppShell(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = drawerState.isOpen || currentDestination != AppDestination.SCANNER,
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = Color(0xFF101622),
                 drawerContentColor = Color(0xFFE2E8F0)
             ) {
-                DrawerHeader(snapshot = snapshot, activeScanCount = uiState.records.size)
+                DrawerHeader(snapshot = snapshot, fleetCount = portalVehicles.size)
                 HorizontalDivider(color = Color(0xFF1E293B))
                 Spacer(Modifier.height(8.dp))
 
@@ -648,13 +625,6 @@ fun AppShell(
                     onClick = { closeAndGo(AppDestination.PORTAL) }
                 )
                 DrawerItem(
-                    label = AppDestination.SCANNER.title,
-                    icon = Icons.Default.QrCodeScanner,
-                    badge = "${uiState.records.size}",
-                    selected = currentDestination == AppDestination.SCANNER,
-                    onClick = { closeAndGo(AppDestination.SCANNER) }
-                )
-                DrawerItem(
                     label = AppDestination.TX_LOGS.title,
                     icon = Icons.Default.Terminal,
                     badge = "${snapshot.packetsSent}/${snapshot.maxPackets}",
@@ -666,16 +636,6 @@ fun AppShell(
                 HorizontalDivider(color = Color(0xFF1E293B))
                 Spacer(Modifier.height(8.dp))
 
-                DrawerItem(
-                    label = "Scan History",
-                    icon = Icons.Default.History,
-                    badge = "${uiState.history.size}",
-                    selected = false,
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        showHistorySheet = true
-                    }
-                )
                 DrawerItem(
                     label = "Check for Updates",
                     icon = Icons.Default.SystemUpdate,
@@ -690,23 +650,14 @@ fun AppShell(
         }
     ) {
         when (currentDestination) {
-            AppDestination.SCANNER -> ScannerScreen(
-                engine = engine,
-                isCameraActive = currentDestination == AppDestination.SCANNER,
-                onOpenDrawer = openDrawer,
-                onOpenHistory = { showHistorySheet = true },
-                onCheckForUpdates = triggerUpdateCheck,
-                onSendImeiToSimulator = sendImeiToSimulator
-            )
-
             AppDestination.SIMULATOR -> SimulatorScreen(
                 cfg = simCfg,
                 snapshot = snapshot,
-                recentImeis = recentImeis,
                 batchResolutions = batchResolutions,
                 isResolvingBatch = isResolvingBatch,
                 batchProgressText = batchProgressText,
                 isFetchingSingleImei = isFetchingSingleImei,
+                isImeiVerified = isSingleImeiVerified,
                 singleFetchFeedback = singleFetchFeedback,
                 onConfigChange = { simCfg = it },
                 onOpenDrawer = openDrawer,
@@ -738,6 +689,12 @@ fun AppShell(
                         }
                         if (simCfg.batchMode) {
                             resolveAndMaybeStartBatch(true)
+                        } else if (!isSingleImeiVerified) {
+                            Toast.makeText(
+                                context,
+                                "Fetch or pick a verified IMEI from VandeTrack first",
+                                Toast.LENGTH_LONG
+                            ).show()
                         } else {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -762,6 +719,10 @@ fun AppShell(
                 },
                 onSos = { mode ->
                     val binder = simBinder ?: return@SimulatorScreen
+                    if (simCfg.batchMode || !isSingleImeiVerified) {
+                        Toast.makeText(context, "Fetch a VandeTrack IMEI first", Toast.LENGTH_SHORT).show()
+                        return@SimulatorScreen
+                    }
                     val target = parseNetworkTarget()
                     if (target == null) {
                         Toast.makeText(context, "Enter valid Server Host and Port", Toast.LENGTH_SHORT).show()
@@ -774,6 +735,10 @@ fun AppShell(
                 },
                 onSendSingle = { packetType ->
                     val binder = simBinder ?: return@SimulatorScreen
+                    if (simCfg.batchMode || !isSingleImeiVerified) {
+                        Toast.makeText(context, "Fetch a VandeTrack IMEI first", Toast.LENGTH_SHORT).show()
+                        return@SimulatorScreen
+                    }
                     val target = parseNetworkTarget()
                     if (target == null) {
                         Toast.makeText(context, "Enter valid Server Host and Port", Toast.LENGTH_SHORT).show()
@@ -901,38 +866,13 @@ fun AppShell(
         )
     }
 
-    if (showHistorySheet) {
-        HistorySheet(
-            history = uiState.history,
-            onCopyBatch = { batch ->
-                copyToClipboard(context, batch.tsvBlock, "Copied ${batch.count} row(s) from History!")
-            },
-            onShareBatch = { batch ->
-                shareTsv(context, batch.tsvBlock)
-            },
-            onRestoreBatch = { batch ->
-                engine.restoreBatchToActive(batch.id)
-                showHistorySheet = false
-                currentDestination = AppDestination.SCANNER
-            },
-            onDeleteBatch = { batchId ->
-                engine.deleteHistoryBatch(batchId)
-            },
-            onClearHistory = {
-                engine.clearHistory()
-            },
-            onDismiss = { showHistorySheet = false },
-            onSimulateImei = sendImeiToSimulator
-        )
-    }
-
     UpdateDialog(
         state = updateDialogState,
         onInstall = { release ->
             if (!AppUpdater.canRequestPackageInstalls(context)) {
                 Toast.makeText(
                     context,
-                    "Allow 'Install unknown apps' for VT Utility, then tap Update again.",
+                    "Allow 'Install unknown apps' for VandeTrack AIS-140, then tap Update again.",
                     Toast.LENGTH_LONG
                 ).show()
                 context.startActivity(AppUpdater.unknownSourcesIntent(context))
@@ -961,7 +901,7 @@ fun AppShell(
 @Composable
 private fun DrawerHeader(
     snapshot: SimulatorSnapshot,
-    activeScanCount: Int
+    fleetCount: Int
 ) {
     val simColor = simulatorStatusColor(snapshot.status)
     Column(
@@ -971,13 +911,13 @@ private fun DrawerHeader(
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
         Text(
-            text = "VT Utility",
+            text = "VandeTrack AIS-140",
             color = Color(0xFFF8FAFC),
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Data Push + GPS Scanner • v${BuildConfig.VERSION_NAME}",
+            text = "VandeTrack-Locked Simulator • v${BuildConfig.VERSION_NAME}",
             color = Color(0xFF94A3B8),
             fontSize = 12.sp
         )
@@ -991,8 +931,8 @@ private fun DrawerHeader(
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "Scans: $activeScanCount",
-                    color = Color(0xFF6EE7B7),
+                    text = "Fleet: $fleetCount",
+                    color = Color(0xFF38BDF8),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -1070,9 +1010,20 @@ private fun DrawerItem(
     )
 }
 
+private fun copyToClipboard(
+    context: Context,
+    text: String,
+    toastMessage: String,
+    label: String = "Clipboard"
+) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+}
+
 private fun SimulatorUiConfig.toPacketConfig(): PacketConfig = PacketConfig(
     profile = profile,
-    imei = imei.trim().ifEmpty { "869833088601301" },
+    imei = imei.trim(),
     vehicleReg = vehicleReg.trim().ifEmpty { "GJ01AC0000" },
     firmware = firmware.trim().ifEmpty { "4.1.01" },
     vendor = vendor.trim().ifEmpty { "TRAXINA" },

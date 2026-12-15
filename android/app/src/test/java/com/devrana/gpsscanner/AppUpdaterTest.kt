@@ -8,8 +8,9 @@ class AppUpdaterTest {
 
     @Test
     fun comparesBuildTagAgainstVersionCode() {
+        assertTrue(AppUpdater.isRemoteNewer("vtsim-build-2", "1.0.1", 1))
         assertTrue(AppUpdater.isRemoteNewer("build-2", "1.0.1", 1))
-        assertFalse(AppUpdater.isRemoteNewer("build-2", "1.0.2", 2))
+        assertFalse(AppUpdater.isRemoteNewer("vtsim-build-2", "1.0.2", 2))
         assertFalse(AppUpdater.isRemoteNewer("build-1", "1.0.2", 2))
     }
 

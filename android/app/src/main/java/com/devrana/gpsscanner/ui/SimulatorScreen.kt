@@ -29,9 +29,9 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
@@ -80,11 +80,11 @@ import java.util.Locale
 fun SimulatorScreen(
     cfg: SimulatorUiConfig,
     snapshot: SimulatorSnapshot,
-    recentImeis: List<String>,
     batchResolutions: List<BatchVehicleResolution>,
     isResolvingBatch: Boolean,
     batchProgressText: String?,
     isFetchingSingleImei: Boolean = false,
+    isImeiVerified: Boolean = false,
     singleFetchFeedback: Pair<String, Boolean>? = null,
     onConfigChange: (SimulatorUiConfig) -> Unit,
     onOpenDrawer: () -> Unit,
@@ -105,7 +105,6 @@ fun SimulatorScreen(
     }
 
     var showRtoPicker by remember { mutableStateOf(false) }
-    var showImeiPicker by remember { mutableStateOf(false) }
     var showGatewayPicker by remember { mutableStateOf(false) }
     var linkInput by remember { mutableStateOf("") }
     var linkFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -367,69 +366,74 @@ fun SimulatorScreen(
                     }
 
                     Spacer(Modifier.height(6.dp))
-                    DarkField(
-                        value = cfg.imei,
-                        onValueChange = { onConfigChange(cfg.copy(imei = it.filter { c -> c.isDigit() }.take(15))) },
-                        label = "IMEI (15 digits)",
+                    OutlinedTextField(
+                        value = if (isImeiVerified) cfg.imei else "",
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
                         enabled = editable,
-                        keyboardType = KeyboardType.Number,
+                        label = {
+                            Text(
+                                text = if (isImeiVerified) "IMEI (VandeTrack Verified)" else "IMEI (VandeTrack Only — Read-Only)",
+                                fontSize = 11.sp
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = "Fetch IMEI or Browse Portal to load",
+                                color = Color(0xFF64748B),
+                                fontSize = 13.sp
+                            )
+                        },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Locked to VandeTrack",
+                                tint = if (isImeiVerified) Color(0xFF34D399) else Color(0xFF64748B),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color(0xFF6EE7B7),
+                            unfocusedTextColor = Color(0xFF6EE7B7),
+                            disabledTextColor = Color(0xFF94A3B8),
+                            focusedBorderColor = if (isImeiVerified) Color(0xFF10B981) else Color(0xFF334155),
+                            unfocusedBorderColor = if (isImeiVerified) Color(0xFF10B981).copy(alpha = 0.6f) else Color(0xFF334155),
+                            disabledBorderColor = Color(0xFF1E293B),
+                            focusedLabelColor = Color(0xFF6EE7B7),
+                            unfocusedLabelColor = Color(0xFF94A3B8),
+                            focusedContainerColor = Color(0xFF0F172A),
+                            unfocusedContainerColor = Color(0xFF0F172A),
+                            disabledContainerColor = Color(0xFF0D131F)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Spacer(Modifier.height(6.dp))
-                    Row(
+                    OutlinedButton(
+                        onClick = onOpenPortalPicker,
+                        enabled = editable,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color(0xFF38BDF8)
+                        )
                     ) {
-                        OutlinedButton(
-                            onClick = { showImeiPicker = true },
-                            enabled = editable,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFF6EE7B7)
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.QrCodeScanner,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = if (recentImeis.isNotEmpty()) "Pick Scanned (${recentImeis.size})" else "Scanned IMEIs",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = onOpenPortalPicker,
-                            enabled = editable,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFF38BDF8)
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Cloud,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "Browse Portal",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Cloud,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Browse VandeTrack Fleet",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 } else {
                     OutlinedTextField(
@@ -852,10 +856,20 @@ fun SimulatorScreen(
                     }
                 }
 
+                val singleLockedOut = !cfg.batchMode && !isImeiVerified && !isRunning
+                val canSendSingleFrame = !cfg.batchMode && isImeiVerified
+
                 Spacer(Modifier.height(6.dp))
                 if (snapshot.autoStoppedByCap && !isRunning) {
                     Text(
                         text = "Auto-stopped safely at ${snapshot.packetsSent}/${snapshot.maxPackets} packet cap.",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else if (singleLockedOut) {
+                    Text(
+                        text = "VandeTrack-only lock: fetch or pick a verified IMEI above to start.",
                         color = Color(0xFFFBBF24),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -880,7 +894,7 @@ fun SimulatorScreen(
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = onStartStop,
-                    enabled = !isResolvingBatch || isRunning,
+                    enabled = isRunning || (cfg.batchMode && !isResolvingBatch) || (!cfg.batchMode && isImeiVerified),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
@@ -922,6 +936,7 @@ fun SimulatorScreen(
                     ) {
                         Button(
                             onClick = { onSos("EMR") },
+                            enabled = canSendSingleFrame,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF7F1D1D),
@@ -935,6 +950,7 @@ fun SimulatorScreen(
                         }
                         OutlinedButton(
                             onClick = { onSos("SEM") },
+                            enabled = canSendSingleFrame,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -953,6 +969,7 @@ fun SimulatorScreen(
                         listOf("LGN" to "\$LGN", "HEL" to "\$HEL", "PVT" to "\$PVT").forEach { (cmd, label) ->
                             OutlinedButton(
                                 onClick = { onSendSingle(cmd) },
+                                enabled = canSendSingleFrame,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
@@ -970,6 +987,7 @@ fun SimulatorScreen(
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { onSendSingle("PVT") },
+                        enabled = canSendSingleFrame,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -1012,17 +1030,6 @@ fun SimulatorScreen(
                 showRtoPicker = false
             },
             onDismiss = { showRtoPicker = false }
-        )
-    }
-
-    if (showImeiPicker) {
-        ImeiPickerDialog(
-            recentImeis = recentImeis,
-            onSelect = { imei ->
-                onConfigChange(cfg.copy(imei = imei))
-                showImeiPicker = false
-            },
-            onDismiss = { showImeiPicker = false }
         )
     }
 
@@ -1159,69 +1166,6 @@ private fun RtoPickerDialog(
                             )
                         }
                         HorizontalDivider(color = Color(0xFF1E293B))
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = Color(0xFF94A3B8))
-            }
-        }
-    )
-}
-
-@Composable
-private fun ImeiPickerDialog(
-    recentImeis: List<String>,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF131A26),
-        titleContentColor = Color(0xFFF8FAFC),
-        title = { Text("Pick IMEI from GPS Scanner", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-        text = {
-            if (recentImeis.isEmpty()) {
-                Text(
-                    text = "No valid 15-digit IMEIs scanned in current session or saved history yet. Open GPS Scanner from the menu to scan a device label.",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 13.sp
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 300.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(recentImeis, key = { it }) { imei ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF0F172A))
-                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
-                                .clickable { onSelect(imei) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = imei,
-                                color = Color(0xFF6EE7B7),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Use",
-                                color = Color(0xFF93C5FD),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
                     }
                 }
             }

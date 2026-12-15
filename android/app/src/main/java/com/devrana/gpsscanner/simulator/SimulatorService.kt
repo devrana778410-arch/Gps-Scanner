@@ -702,7 +702,7 @@ class SimulatorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("VT Utility • AIS-140 Data Push")
+            .setContentTitle("VandeTrack AIS-140 • Data Push")
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.ic_menu_send)
             .setContentIntent(pendingIntent)

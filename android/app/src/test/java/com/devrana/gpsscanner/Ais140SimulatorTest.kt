@@ -1,10 +1,6 @@
 package com.devrana.gpsscanner
 
 import com.devrana.gpsscanner.data.SimulatorUiConfig
-import com.devrana.gpsscanner.domain.SavedBatch
-import com.devrana.gpsscanner.domain.ScanMode
-import com.devrana.gpsscanner.domain.ScanParser
-import com.devrana.gpsscanner.domain.ScanRecord
 import com.devrana.gpsscanner.simulator.Ais140Packet
 import com.devrana.gpsscanner.simulator.GatewayPresets
 import com.devrana.gpsscanner.simulator.GeoLinkParser
@@ -127,29 +123,12 @@ class Ais140SimulatorTest {
     }
 
     @Test
-    fun `scanner imei extractor excludes uid and deduplicates newest first`() {
-        val active = listOf(
-            ScanRecord(id = 1L, columns = listOf("864000008067928", "89914909100030283911"), timestampMs = 1L),
-            ScanRecord(id = 2L, columns = listOf("260918112143373", "866334071999821", "8991102606622830118"), timestampMs = 2L)
-        )
-        val history = listOf(
-            SavedBatch(
-                id = 10L,
-                createdAtMs = 100L,
-                mode = ScanMode.PAIR,
-                records = listOf(
-                    ScanRecord(id = 3L, columns = listOf("864000008067928", "89914909100030283911"), timestampMs = 3L),
-                    ScanRecord(id = 4L, columns = listOf("356789012345678", "8991000000000000001"), timestampMs = 4L)
-                )
-            )
-        )
-
-        val collected = ScanParser.collectRecentImeis(active, history)
-        assertEquals(
-            listOf("866334071999821", "864000008067928", "356789012345678"),
-            collected
-        )
-        assertEquals(null, ScanParser.extractImeiFromRecord(ScanRecord(id = 9L, columns = listOf("260918112143373"), timestampMs = 9L)))
+    fun `simulator config starts with empty imei and plate until fetched from vandetrack`() {
+        val def = SimulatorUiConfig()
+        assertEquals("", def.imei)
+        assertEquals("", def.vehicleReg)
+        assertEquals(false, def.batchMode)
+        assertEquals("", def.batchVehiclesText)
     }
 
     @Test

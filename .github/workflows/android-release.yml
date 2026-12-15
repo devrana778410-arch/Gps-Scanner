@@ -1,8 +1,8 @@
-name: Build & Release VT Utility APK
+name: Build & Release VandeTrack AIS-140 APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ vandetrack-ais140 ]
     paths:
       - "android/**"
       - ".github/workflows/android-release.yml"
@@ -68,22 +68,23 @@ jobs:
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
-            cp app/build/outputs/apk/release/app-release.apk ../VTUtility.apk
+            cp app/build/outputs/apk/release/app-release.apk ../VandeTrackAIS140.apk
           else
             ./gradlew assembleDebug -PappVersionCode="$BUILD_NUM"
-            cp app/build/outputs/apk/debug/app-debug.apk ../VTUtility.apk
+            cp app/build/outputs/apk/debug/app-debug.apk ../VandeTrackAIS140.apk
           fi
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VTUtility-apk
-          path: VTUtility.apk
+          name: VandeTrackAIS140-apk
+          path: VandeTrackAIS140.apk
 
       - name: Publish GitHub Release for In-App Updater
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ steps.ver.outputs.build_num }}
-          name: VT Utility Build #${{ steps.ver.outputs.build_num }}
-          body: Automated VT Utility Android APK build from commit ${{ github.sha }}
-          files: VTUtility.apk
+          tag_name: vtsim-build-${{ steps.ver.outputs.build_num }}
+          name: VandeTrack AIS-140 Build #${{ steps.ver.outputs.build_num }}
+          make_latest: false
+          body: Automated VandeTrack AIS-140 (VandeTrack-locked) Android APK build from commit ${{ github.sha }}
+          files: VandeTrackAIS140.apk
