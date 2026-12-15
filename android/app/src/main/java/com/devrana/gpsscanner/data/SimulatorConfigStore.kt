@@ -13,11 +13,17 @@ data class SimulatorUiConfig(
     val intervalSec: String = "10",
     val imei: String = "869833088601301",
     val vehicleReg: String = "GJ01AC0000",
+    val vendor: String = "TRAXINA",
+    val firmware: String = "4.1.01",
     val hmacKey: String = "6ac1197229afb43f",
+    val useHmac: Boolean = true,
+    val psdnUseNmp: Boolean = false,
     val rtoCode: String = "GJ-16",
     val latitude: String = "21.705100",
     val longitude: String = "72.995900",
-    val maxPackets: String = "500"
+    val maxPackets: String = "500",
+    val batchMode: Boolean = false,
+    val batchVehiclesText: String = ""
 )
 
 /**
@@ -42,11 +48,17 @@ class SimulatorConfigStore(context: Context) {
                 intervalSec = obj.optString("intervalSec", "10"),
                 imei = obj.optString("imei", "869833088601301"),
                 vehicleReg = obj.optString("vehicleReg", "GJ01AC0000"),
+                vendor = obj.optString("vendor", "TRAXINA"),
+                firmware = obj.optString("firmware", "4.1.01"),
                 hmacKey = obj.optString("hmacKey", "6ac1197229afb43f"),
+                useHmac = obj.optBoolean("useHmac", true),
+                psdnUseNmp = obj.optBoolean("psdnUseNmp", false),
                 rtoCode = obj.optString("rtoCode", "GJ-16"),
                 latitude = obj.optString("latitude", "21.705100"),
                 longitude = obj.optString("longitude", "72.995900"),
-                maxPackets = obj.optString("maxPackets", "500")
+                maxPackets = obj.optString("maxPackets", "500"),
+                batchMode = obj.optBoolean("batchMode", false),
+                batchVehiclesText = obj.optString("batchVehiclesText", "")
             )
         } catch (_: Exception) {
             SimulatorUiConfig()
@@ -63,11 +75,17 @@ class SimulatorConfigStore(context: Context) {
                 put("intervalSec", cfg.intervalSec)
                 put("imei", cfg.imei)
                 put("vehicleReg", cfg.vehicleReg)
+                put("vendor", cfg.vendor)
+                put("firmware", cfg.firmware)
                 put("hmacKey", cfg.hmacKey)
+                put("useHmac", cfg.useHmac)
+                put("psdnUseNmp", cfg.psdnUseNmp)
                 put("rtoCode", cfg.rtoCode)
                 put("latitude", cfg.latitude)
                 put("longitude", cfg.longitude)
                 put("maxPackets", cfg.maxPackets)
+                put("batchMode", cfg.batchMode)
+                put("batchVehiclesText", cfg.batchVehiclesText)
             }
             tmpFile.writeText(obj.toString(), Charsets.UTF_8)
             if (!tmpFile.renameTo(file)) {

@@ -57,6 +57,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PORTAL_DEFAULT_USER: ${{ secrets.PORTAL_DEFAULT_USER }}
+          PORTAL_DEFAULT_PASS: ${{ secrets.PORTAL_DEFAULT_PASS }}
         run: |
           BUILD_NUM="${{ steps.ver.outputs.build_num }}"
           if [ "${{ steps.sign_cfg.outputs.signed }}" = "true" ]; then

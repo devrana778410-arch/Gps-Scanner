@@ -6,6 +6,7 @@ import com.devrana.gpsscanner.domain.ScanMode
 import com.devrana.gpsscanner.domain.ScanParser
 import com.devrana.gpsscanner.domain.ScanRecord
 import com.devrana.gpsscanner.simulator.Ais140Packet
+import com.devrana.gpsscanner.simulator.GatewayPresets
 import com.devrana.gpsscanner.simulator.GeoLinkParser
 import com.devrana.gpsscanner.simulator.PacketConfig
 import com.devrana.gpsscanner.simulator.RtoData
@@ -162,5 +163,33 @@ class Ais140SimulatorTest {
             SimulatorService.MAX_ALLOWED_PACKET_CAP,
             SimulatorService.normalizePacketCap(999_999)
         )
+    }
+
+    @Test
+    fun `cgm without hmac and psdn nmp format work independently`() {
+        val noHmacCgm = Ais140Packet.buildCgmPacket(
+            PacketConfig(
+                profile = SimulatorProfile.CGM,
+                imei = "866334071999821",
+                vehicleReg = "GJ16AV1234",
+                hmacKey = "6ac1197229afb43f",
+                useHmac = false
+            ),
+            fixedDate
+        )
+        assertTrue(noHmacCgm.startsWith("\$NRM,ROADRPA,1.3.1,"))
+        assertTrue(Regex("""\(\)\*[0-9A-F]{2}\n$""").containsMatchIn(noHmacCgm))
+
+        val nmpPsdn = Ais140Packet.buildPsdnPacket(
+            PacketConfig(
+                profile = SimulatorProfile.PSDN,
+                imei = "864000008067928",
+                vehicleReg = "GJ01AC9999",
+                psdnUseNmp = true
+            ),
+            fixedDate
+        )
+        assertTrue(nmpPsdn.startsWith("\$NMP,TRAXINA,4.0.27,NR,01,L,864000008067928,GJ01AC9999,"))
+        assertTrue(GatewayPresets.ALL.size >= 8)
     }
 }

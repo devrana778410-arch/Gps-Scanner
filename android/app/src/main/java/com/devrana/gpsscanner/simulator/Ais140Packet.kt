@@ -73,6 +73,8 @@ data class PacketConfig(
     val cellId: String = "16D5",
     val lac: String = "56C5",
     val hmacKey: String = "6ac1197229afb43f",
+    val useHmac: Boolean = true,
+    val psdnUseNmp: Boolean = false,
     val seqNum: Int = 1
 )
 
@@ -142,6 +144,9 @@ object Ais140Packet {
 
         val xor = computeHexChecksum(payload)
         val payloadWithXor = payload.replace("()*", "()*$xor")
+        if (!config.useHmac || config.hmacKey.isBlank()) {
+            return "$payloadWithXor\n"
+        }
         val signature = hmacSha256(config.hmacKey, payloadWithXor)
         return "$payloadWithXor,$signature\n"
     }
@@ -168,6 +173,9 @@ object Ais140Packet {
      * Builds PSDN / ONTC GPCB packet format.
      */
     fun buildPsdnPacket(config: PacketConfig, now: Date = Date()): String {
+        if (config.psdnUseNmp) {
+            return buildGpcbPacket(config, now)
+        }
         val (dateStr, timeStr) = getUtcCalendar(now)
         val latStr = formatCoord(config.latitude, 3)
         val lonStr = formatCoord(config.longitude, 3)

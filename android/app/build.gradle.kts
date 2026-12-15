@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,6 +17,23 @@ android {
         val ciVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 1
         versionCode = ciVersionCode
         versionName = "1.0.$ciVersionCode"
+
+        val localProps = Properties().apply {
+            val propsFile = rootProject.file("local.properties")
+            if (propsFile.exists()) propsFile.inputStream().use { load(it) }
+        }
+        fun escapeBuildConfig(raw: String): String =
+            raw.replace("\\", "\\\\").replace("\"", "\\\"")
+
+        val defaultPortalUser = providers.gradleProperty("portalDefaultUser").orNull
+            ?: System.getenv("PORTAL_DEFAULT_USER")
+            ?: localProps.getProperty("portal.defaultUser", "")
+        val defaultPortalPass = providers.gradleProperty("portalDefaultPass").orNull
+            ?: System.getenv("PORTAL_DEFAULT_PASS")
+            ?: localProps.getProperty("portal.defaultPass", "")
+
+        buildConfigField("String", "PORTAL_DEFAULT_USER", "\"${escapeBuildConfig(defaultPortalUser)}\"")
+        buildConfigField("String", "PORTAL_DEFAULT_PASS", "\"${escapeBuildConfig(defaultPortalPass)}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

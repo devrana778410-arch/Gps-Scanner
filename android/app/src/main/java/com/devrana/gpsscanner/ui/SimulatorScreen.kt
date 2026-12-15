@@ -27,10 +27,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
@@ -43,6 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +65,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.devrana.gpsscanner.data.SimulatorUiConfig
+import com.devrana.gpsscanner.domain.BatchVehicleResolution
+import com.devrana.gpsscanner.domain.PortalFilterEngine
+import com.devrana.gpsscanner.simulator.GatewayPreset
+import com.devrana.gpsscanner.simulator.GatewayPresets
 import com.devrana.gpsscanner.simulator.GeoLinkParser
 import com.devrana.gpsscanner.simulator.RtoData
 import com.devrana.gpsscanner.simulator.RtoItem
@@ -73,9 +81,17 @@ fun SimulatorScreen(
     cfg: SimulatorUiConfig,
     snapshot: SimulatorSnapshot,
     recentImeis: List<String>,
+    batchResolutions: List<BatchVehicleResolution>,
+    isResolvingBatch: Boolean,
+    batchProgressText: String?,
+    isFetchingSingleImei: Boolean = false,
+    singleFetchFeedback: Pair<String, Boolean>? = null,
     onConfigChange: (SimulatorUiConfig) -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenLogs: () -> Unit,
+    onOpenPortalPicker: () -> Unit,
+    onFetchSingleImei: () -> Unit = {},
+    onResolveBatchImeis: () -> Unit,
     onStartStop: () -> Unit,
     onSos: (String) -> Unit,
     onSendSingle: (String) -> Unit,
@@ -84,9 +100,13 @@ fun SimulatorScreen(
     val isRunning = snapshot.isRunning
     val editable = !isRunning
     val statusColor = simulatorStatusColor(snapshot.status)
+    val parsedBatchPlates = remember(cfg.batchVehiclesText) {
+        PortalFilterEngine.parseVehicleBatchInput(cfg.batchVehiclesText)
+    }
 
     var showRtoPicker by remember { mutableStateOf(false) }
     var showImeiPicker by remember { mutableStateOf(false) }
+    var showGatewayPicker by remember { mutableStateOf(false) }
     var linkInput by remember { mutableStateOf("") }
     var linkFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
@@ -124,6 +144,7 @@ fun SimulatorScreen(
             Spacer(Modifier.weight(1f))
 
             val capSuffix = if (snapshot.maxPackets > 0) "/${snapshot.maxPackets}" else ""
+            val devPrefix = if (snapshot.activeDeviceCount > 1) " (${snapshot.activeDeviceCount}d)" else ""
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -133,7 +154,7 @@ fun SimulatorScreen(
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "${snapshot.status.label} • ${snapshot.packetsSent}$capSuffix",
+                    text = "${snapshot.status.label}$devPrefix • ${snapshot.packetsSent}$capSuffix",
                     color = statusColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -203,6 +224,52 @@ fun SimulatorScreen(
                     color = Color(0xFF94A3B8),
                     fontSize = 11.sp
                 )
+                Spacer(Modifier.height(8.dp))
+                val matchingPreset = GatewayPresets.ALL.firstOrNull {
+                    it.profile == cfg.profile &&
+                        it.host == cfg.host &&
+                        it.port.toString() == cfg.port &&
+                        (cfg.profile != SimulatorProfile.CGM || it.useHmac == cfg.useHmac) &&
+                        (cfg.profile != SimulatorProfile.PSDN || it.psdnUseNmp == cfg.psdnUseNmp)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0F172A))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                        .clickable(enabled = editable) { showGatewayPicker = true }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Router,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Offline Gateway Preset",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text = matchingPreset?.label ?: "Custom (${cfg.host}:${cfg.port})",
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Choose gateway preset",
+                        tint = Color(0xFF94A3B8)
+                    )
+                }
                 if (isRunning) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -215,62 +282,357 @@ fun SimulatorScreen(
 
             // Device & Network Card
             SectionCard(title = "Device & Server") {
+                // Single vs Multi-Batch Mode Toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    listOf(false to "Single Device", true to "Multi-Batch").forEach { (isBatch, label) ->
+                        val selected = cfg.batchMode == isBatch
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (selected) Color(0xFF0EA5E9).copy(alpha = 0.2f)
+                                    else Color(0xFF0F172A)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) Color(0xFF38BDF8) else Color(0xFF334155),
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .clickable(enabled = editable) {
+                                    onConfigChange(cfg.copy(batchMode = isBatch))
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                if (!cfg.batchMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DarkField(
+                            value = cfg.vehicleReg,
+                            onValueChange = { onConfigChange(cfg.copy(vehicleReg = it.uppercase(Locale.US))) },
+                            label = "Vehicle No. (e.g. GJ16V4587)",
+                            enabled = editable,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onFetchSingleImei,
+                            enabled = editable && !isFetchingSingleImei && cfg.vehicleReg.trim().length >= 4,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFF38BDF8)
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (isFetchingSingleImei) "Fetching…" else "Fetch IMEI",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    singleFetchFeedback?.let { (msg, isError) ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = msg,
+                            color = if (isError) Color(0xFFF87171) else Color(0xFF34D399),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
                     DarkField(
                         value = cfg.imei,
                         onValueChange = { onConfigChange(cfg.copy(imei = it.filter { c -> c.isDigit() }.take(15))) },
                         label = "IMEI (15 digits)",
                         enabled = editable,
                         keyboardType = KeyboardType.Number,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        onClick = { showImeiPicker = true },
-                        enabled = editable,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = Color(0xFF6EE7B7)
-                        )
+
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+                        OutlinedButton(
+                            onClick = { showImeiPicker = true },
+                            enabled = editable,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFF6EE7B7)
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (recentImeis.isNotEmpty()) "Pick Scanned (${recentImeis.size})" else "Scanned IMEIs",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenPortalPicker,
+                            enabled = editable,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFF38BDF8)
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Browse Portal",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = cfg.batchVehiclesText,
+                        onValueChange = {
+                            onConfigChange(cfg.copy(batchVehiclesText = it.uppercase(Locale.US)))
+                        },
+                        label = { Text("Vehicle Numbers (one per line)", fontSize = 11.sp) },
+                        placeholder = {
+                            Text(
+                                text = "GJ16V4587\nMH01AB1234",
+                                color = Color(0xFF475569),
+                                fontSize = 12.sp
+                            )
+                        },
+                        enabled = editable,
+                        minLines = 4,
+                        maxLines = 7,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color(0xFFF8FAFC),
+                            unfocusedTextColor = Color(0xFFE2E8F0),
+                            disabledTextColor = Color(0xFF94A3B8),
+                            focusedBorderColor = Color(0xFF38BDF8),
+                            unfocusedBorderColor = Color(0xFF334155),
+                            disabledBorderColor = Color(0xFF1E293B),
+                            focusedLabelColor = Color(0xFF7DD3FC),
+                            unfocusedLabelColor = Color(0xFF94A3B8),
+                            focusedContainerColor = Color(0xFF0F172A),
+                            unfocusedContainerColor = Color(0xFF0F172A),
+                            disabledContainerColor = Color(0xFF0D131F)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF0F172A))
+                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "${parsedBatchPlates.size} vehicle(s)",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onResolveBatchImeis,
+                            enabled = editable && !isResolvingBatch && parsedBatchPlates.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFF38BDF8)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isResolvingBatch) "Fetching IMEIs…" else "Fetch Latest IMEIs",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!batchProgressText.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (recentImeis.isNotEmpty()) "Pick (${recentImeis.size})" else "Scanned",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = batchProgressText,
+                            color = Color(0xFF7DD3FC),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
                         )
+                    }
+
+                    if (batchResolutions.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 150.dp)
+                                .verticalScroll(rememberScrollState())
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF0F172A))
+                                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            batchResolutions.forEach { res ->
+                                Text(
+                                    text = if (res.resolved) {
+                                        "${res.vehicleNo} -> ${res.imei}"
+                                    } else {
+                                        "${res.vehicleNo} -> ${res.message}"
+                                    },
+                                    color = if (res.resolved) Color(0xFF34D399) else Color(0xFFF87171),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
 
-                if (cfg.profile == SimulatorProfile.GPCB || cfg.profile == SimulatorProfile.PSDN) {
-                    Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     DarkField(
-                        value = cfg.vehicleReg,
-                        onValueChange = { onConfigChange(cfg.copy(vehicleReg = it.uppercase(Locale.US))) },
-                        label = "Vehicle Registration",
+                        value = cfg.vendor,
+                        onValueChange = { onConfigChange(cfg.copy(vendor = it.trim().uppercase(Locale.US))) },
+                        label = "Vendor ID",
                         enabled = editable,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.weight(1f)
+                    )
+                    DarkField(
+                        value = cfg.firmware,
+                        onValueChange = { onConfigChange(cfg.copy(firmware = it.trim())) },
+                        label = "Firmware",
+                        enabled = editable,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
                 if (cfg.profile == SimulatorProfile.CGM) {
                     Spacer(Modifier.height(8.dp))
-                    DarkField(
-                        value = cfg.hmacKey,
-                        onValueChange = { onConfigChange(cfg.copy(hmacKey = it.trim())) },
-                        label = "HMAC Key (Hex)",
-                        enabled = editable,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DarkField(
+                            value = cfg.hmacKey,
+                            onValueChange = { onConfigChange(cfg.copy(hmacKey = it.trim())) },
+                            label = "HMAC Key (Hex)",
+                            enabled = editable && cfg.useHmac,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (cfg.useHmac) "HMAC ON" else "NO HMAC",
+                                color = if (cfg.useHmac) Color(0xFF6EE7B7) else Color(0xFFFBBF24),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Switch(
+                                checked = cfg.useHmac,
+                                enabled = editable,
+                                onCheckedChange = { onConfigChange(cfg.copy(useHmac = it)) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF10B981),
+                                    checkedTrackColor = Color(0xFF064E3B)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (cfg.profile == SimulatorProfile.PSDN) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(false to "\$NRM ONTC Format", true to "\$NMP Format").forEach { (useNmp, title) ->
+                            val selected = cfg.psdnUseNmp == useNmp
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) Color(0xFF10B981).copy(alpha = 0.2f) else Color(0xFF1E293B))
+                                    .border(1.dp, if (selected) Color(0xFF10B981) else Color(0xFF334155), RoundedCornerShape(8.dp))
+                                    .clickable(enabled = editable) { onConfigChange(cfg.copy(psdnUseNmp = useNmp)) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = title,
+                                    color = if (selected) Color(0xFF6EE7B7) else Color(0xFFCBD5E1),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -498,6 +860,15 @@ fun SimulatorScreen(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                } else if (cfg.batchMode) {
+                    val targetCount = maxOf(1, parsedBatchPlates.size)
+                    val totalCap = cfg.maxPackets.trim().toIntOrNull() ?: 0
+                    val approxPerDevice = totalCap / targetCount
+                    Text(
+                        text = "Total cap across $targetCount vehicle(s) (~$approxPerDevice pkts/device). Auto-stops at cap.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
                 } else {
                     Text(
                         text = "Stops automatically when packet cap is reached to prevent long-run crashes.",
@@ -509,6 +880,7 @@ fun SimulatorScreen(
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = onStartStop,
+                    enabled = !isResolvingBatch || isRunning,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
@@ -526,7 +898,14 @@ fun SimulatorScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isRunning) {
-                            "STOP ${cfg.profile.label} PUSH (${snapshot.packetsSent}/${snapshot.maxPackets})"
+                            if (snapshot.activeDeviceCount > 1) {
+                                "STOP BATCH (${snapshot.activeDeviceCount} dev • ${snapshot.packetsSent}/${snapshot.maxPackets})"
+                            } else {
+                                "STOP ${cfg.profile.label} PUSH (${snapshot.packetsSent}/${snapshot.maxPackets})"
+                            }
+                        } else if (cfg.batchMode) {
+                            if (isResolvingBatch) "RESOLVING PORTAL IMEIs…"
+                            else "START ${cfg.profile.label} BATCH PUSH (${parsedBatchPlates.size})"
                         } else {
                             "START ${cfg.profile.label} DATA PUSH"
                         },
@@ -644,6 +1023,25 @@ fun SimulatorScreen(
                 showImeiPicker = false
             },
             onDismiss = { showImeiPicker = false }
+        )
+    }
+
+    if (showGatewayPicker) {
+        GatewayPresetDialog(
+            onSelect = { preset ->
+                onConfigChange(
+                    cfg.copy(
+                        profile = preset.profile,
+                        host = preset.host,
+                        port = preset.port.toString(),
+                        emergencyPort = preset.emergencyPort.toString(),
+                        useHmac = preset.useHmac,
+                        psdnUseNmp = preset.psdnUseNmp
+                    )
+                )
+                showGatewayPicker = false
+            },
+            onDismiss = { showGatewayPicker = false }
         )
     }
 }
@@ -824,6 +1222,56 @@ private fun ImeiPickerDialog(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = Color(0xFF94A3B8))
+            }
+        }
+    )
+}
+
+@Composable
+private fun GatewayPresetDialog(
+    onSelect: (GatewayPreset) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF131A26),
+        titleContentColor = Color(0xFFF8FAFC),
+        title = { Text("Select Offline Gateway Preset", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(GatewayPresets.ALL, key = { it.id }) { preset ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0F172A))
+                            .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                            .clickable { onSelect(preset) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = preset.label,
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = preset.subtitle,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
                     }
                 }
             }
