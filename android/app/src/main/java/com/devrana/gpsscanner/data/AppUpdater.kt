@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.devrana.gpsscanner.BuildConfig
+import com.devrana.gpsscanner.nativebridge.NativeVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -26,22 +27,24 @@ data class ReleaseInfo(
  * and launches Android's package installer.
  */
 object AppUpdater {
-    private const val RELEASES_LIST_API =
-        "https://api.github.com/repos/devrana778410-arch/Gps-Scanner/releases?per_page=20"
-    private const val TAG_PREFIX = "vtsim-build-"
 
     suspend fun checkLatestRelease(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = (URL(RELEASES_LIST_API).openConnection() as HttpURLConnection).apply {
+            val cfg = NativeVault.nativeUpdaterConfig()
+            val releasesUrl = cfg.getOrNull(0).orEmpty()
+            val tagPrefix = cfg.getOrNull(1).orEmpty()
+            if (releasesUrl.isEmpty() || tagPrefix.isEmpty()) {
+                error("Update metadata unavailable")
+            }
+            val conn = (URL(releasesUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "VandeTrackAIS140-Android")
             }
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) {
-                    error("GitHub API returned HTTP $code")
+                    error("Update server returned HTTP $code")
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val releases = JSONArray(body)
@@ -50,12 +53,12 @@ object AppUpdater {
                     val rel = releases.getJSONObject(i)
                     if (rel.optBoolean("draft", false)) continue
                     val relTag = rel.optString("tag_name", "")
-                    if (relTag.startsWith(TAG_PREFIX, ignoreCase = true)) {
+                    if (relTag.startsWith(tagPrefix, ignoreCase = true)) {
                         chosen = rel
                         break
                     }
                 }
-                val json = chosen ?: error("No VandeTrack AIS-140 release found yet")
+                val json = chosen ?: error("No release found yet")
                 val tag = json.optString("tag_name", "v0.0.0")
                 val notes = json.optString("body", "").ifBlank { "New update available" }
                 val assets = json.optJSONArray("assets")
@@ -95,7 +98,6 @@ object AppUpdater {
                 connectTimeout = 10000
                 readTimeout = 20000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "VandeTrackAIS140-Android")
             }
             try {
                 val code = conn.responseCode

@@ -464,19 +464,6 @@ private fun PortalVehicleCard(
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.SemiBold
         )
-        if (vehicle.simNo.isNotBlank() || vehicle.deviceType.isNotBlank()) {
-            Text(
-                text = listOfNotNull(
-                    vehicle.deviceType.takeIf { it.isNotBlank() },
-                    vehicle.simNo.takeIf { it.isNotBlank() }?.let { "SIM: $it" },
-                    vehicle.port.takeIf { it.isNotBlank() && it != "0" }?.let { ":$it" }
-                ).joinToString(" • "),
-                color = Color(0xFF94A3B8),
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
         val ownerLine = listOfNotNull(
             vehicle.clientUsername.takeIf { it.isNotBlank() }?.let { "Client: $it" },
             vehicle.ownerLabel.takeIf { it.isNotBlank() }
@@ -538,14 +525,12 @@ private fun PortalVehicleCard(
  */
 @Composable
 fun PortalLoginDialog(
-    initialBaseUrl: String,
     initialUsername: String,
     isSigningIn: Boolean,
     errorMessage: String?,
-    onSubmit: (baseUrl: String, username: String, password: String) -> Unit,
+    onSubmit: (username: String, password: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var baseUrl by remember(initialBaseUrl) { mutableStateOf(initialBaseUrl) }
     var username by remember(initialUsername) { mutableStateOf(initialUsername) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -564,13 +549,6 @@ fun PortalLoginDialog(
                     text = "Session token stays in memory only until app exit or sign out.",
                     color = Color(0xFF94A3B8),
                     fontSize = 11.sp
-                )
-                PortalTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = "Portal Base URL",
-                    enabled = !isSigningIn,
-                    modifier = Modifier.fillMaxWidth()
                 )
                 PortalTextField(
                     value = username,
@@ -620,7 +598,7 @@ fun PortalLoginDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(baseUrl, username.trim(), password) },
+                onClick = { onSubmit(username.trim(), password) },
                 enabled = !isSigningIn && username.isNotBlank() && password.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF10B981),

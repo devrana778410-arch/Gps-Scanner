@@ -2,6 +2,7 @@ package com.devrana.gpsscanner.data
 
 import com.devrana.gpsscanner.domain.BatchVehicleResolution
 import com.devrana.gpsscanner.domain.PortalVehicle
+import com.devrana.gpsscanner.nativebridge.NativeVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -32,38 +33,27 @@ data class BatchResolveResult(
 )
 
 /**
- * Pure HttpURLConnection + StreamingJsonReader client for the VandeTrack / Navilap portal API.
- * Never persists credentials or bypasses TLS checks.
+ * Pure HttpURLConnection + StreamingJsonReader client for the fleet portal API.
+ * Endpoint URLs and paths remain inside the native C++ vault (`NativeVault`).
  */
 object VandeTrackPortalClient {
 
-    const val DEFAULT_BASE_URL = "https://navilap.com"
     private const val LARGE_BATCH_THRESHOLD = 25
 
-    fun normalizeBaseUrl(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return DEFAULT_BASE_URL
-        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "https://$trimmed"
+    private fun resolveUrl(pathId: Int, suffix: String = ""): String {
+        val base = NativeVault.nativePortalBaseUrl().trim().trimEnd('/')
+        val path = NativeVault.nativePortalPath(pathId)
+        if (base.isEmpty() || path.isEmpty()) {
+            error("Security vault unavailable")
         }
-        return if (withScheme.endsWith("/gps", ignoreCase = true)) {
-            withScheme.dropLast(4)
-        } else {
-            withScheme
-        }
+        return "$base$path$suffix"
     }
 
     suspend fun signIn(
-        baseUrl: String,
         username: String,
         password: String
     ): PortalSession = withContext(Dispatchers.IO) {
-        val host = normalizeBaseUrl(baseUrl)
-        val url = URL("$host/gps/v3/signin")
+        val url = URL(resolveUrl(NativeVault.PORTAL_PATH_SIGNIN))
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -72,7 +62,6 @@ object VandeTrackPortalClient {
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("X-Requested-With", "XMLHttpRequest")
-            setRequestProperty("User-Agent", "VTUtility-Android")
         }
         try {
             val payload = "{\"username\":${jsonEscape(username.trim())},\"password\":${jsonEscape(password)}}"
@@ -90,51 +79,46 @@ object VandeTrackPortalClient {
         }
     }
 
-    suspend fun fetchFleet(baseUrl: String, token: String): List<PortalVehicle> =
+    suspend fun fetchFleet(token: String): List<PortalVehicle> =
         withContext(Dispatchers.IO) {
-            openAuthedGet(baseUrl, "/gps/ajax/v3/vehicle/list/detail", token, readTimeoutMs = 45_000) { reader ->
+            openAuthedGet(resolveUrl(NativeVault.PORTAL_PATH_FLEET), token, readTimeoutMs = 45_000) { reader ->
                 parseFleetStream(reader)
             }
         }
 
-    suspend fun fetchClients(baseUrl: String, token: String): List<String> =
+    suspend fun fetchClients(token: String): List<String> =
         withContext(Dispatchers.IO) {
-            openAuthedGet(baseUrl, "/gps/ajax/v3/client/list", token) { reader ->
+            openAuthedGet(resolveUrl(NativeVault.PORTAL_PATH_CLIENTS), token) { reader ->
                 parseClientsStream(reader)
             }
         }
 
     suspend fun fetchTransportersForClient(
-        baseUrl: String,
         token: String,
         client: String
     ): Map<String, String> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(client.trim(), "UTF-8").replace("+", "%20")
-        openAuthedGet(baseUrl, "/gps/ajax/v3/transporter/company/list/$encoded", token) { reader ->
+        openAuthedGet(resolveUrl(NativeVault.PORTAL_PATH_TRANSPORTERS, encoded), token) { reader ->
             parseTransporterMapStream(reader)
         }
     }
 
     suspend fun lookupVehicleDetail(
-        baseUrl: String,
         token: String,
         vehicleNo: String
     ): PortalVehicle? = withContext(Dispatchers.IO) {
         val clean = vehicleNo.trim().uppercase(Locale.US)
         if (clean.isEmpty()) return@withContext null
         val encoded = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
-        openAuthedGet(baseUrl, "/gps/ajax/v3/vehicle/detail/$encoded", token, allowNotFound = true) { reader ->
+        openAuthedGet(resolveUrl(NativeVault.PORTAL_PATH_DETAIL, encoded), token, allowNotFound = true) { reader ->
             parseVehicleDetailStream(reader)
         }
     }
 
     /**
-     * Resolves the latest IMEI for every requested vehicle number from VandeTrack.
-     * For <= 25 vehicles, queries `/vehicle/detail/<vehicleNo>` in bounded parallel calls;
-     * for larger batches, fetches `/vehicle/list/detail` once and resolves against the fresh map.
+     * Resolves the latest IMEI for every requested vehicle number from the portal.
      */
     suspend fun resolveBatchVehicles(
-        baseUrl: String,
         token: String,
         vehicleNumbers: List<String>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
@@ -143,14 +127,14 @@ object VandeTrackPortalClient {
 
         if (vehicleNumbers.size > LARGE_BATCH_THRESHOLD) {
             onProgress(0, vehicleNumbers.size)
-            val freshFleet = fetchFleet(baseUrl, token)
+            val freshFleet = fetchFleet(token)
             val byPlate = freshFleet.associateBy { it.vehicleNo.trim().uppercase(Locale.US) }
             val results = vehicleNumbers.map { plate ->
                 val hit = byPlate[plate]
                 if (hit != null && hit.imei.isNotBlank()) {
                     BatchVehicleResolution(plate, hit.imei, "Latest IMEI fetched", resolved = true)
                 } else {
-                    BatchVehicleResolution(plate, message = "Not found on VandeTrack", resolved = false)
+                    BatchVehicleResolution(plate, message = "Not found on portal", resolved = false)
                 }
             }
             onProgress(vehicleNumbers.size, vehicleNumbers.size)
@@ -165,7 +149,7 @@ object VandeTrackPortalClient {
                 async {
                     sem.withPermit {
                         val hit = try {
-                            lookupVehicleDetail(baseUrl, token, plate)
+                            lookupVehicleDetail(token, plate)
                         } catch (authErr: PortalAuthExpiredException) {
                             throw authErr
                         } catch (e: Exception) {
@@ -186,7 +170,7 @@ object VandeTrackPortalClient {
                         if (hit != null && hit.imei.isNotBlank()) {
                             BatchVehicleResolution(plate, hit.imei, "Latest IMEI fetched", resolved = true)
                         } else {
-                            BatchVehicleResolution(plate, message = "Not found on VandeTrack", resolved = false)
+                            BatchVehicleResolution(plate, message = "Not found on portal", resolved = false)
                         }
                     }
                 }
@@ -196,15 +180,13 @@ object VandeTrackPortalClient {
     }
 
     private fun <T> openAuthedGet(
-        baseUrl: String,
-        path: String,
+        fullUrl: String,
         token: String,
         readTimeoutMs: Int = 20_000,
         allowNotFound: Boolean = false,
         parser: (Reader) -> T
     ): T {
-        val host = normalizeBaseUrl(baseUrl)
-        val url = URL("$host$path")
+        val url = URL(fullUrl)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12_000
@@ -212,7 +194,6 @@ object VandeTrackPortalClient {
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("X-Requested-With", "XMLHttpRequest")
-            setRequestProperty("User-Agent", "VTUtility-Android")
         }
         try {
             val code = conn.responseCode

@@ -13,7 +13,6 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 
 data class PortalSavedState(
-    val baseUrl: String = VandeTrackPortalClient.DEFAULT_BASE_URL,
     val lastUsername: String = "",
     val lastSyncMs: Long = 0L,
     val filter: PortalFilterState = PortalFilterState(),
@@ -22,8 +21,8 @@ data class PortalSavedState(
 )
 
 /**
- * Persists portal preferences, client list, and synced vehicle cache in app-private storage.
- * Passwords and JWT bearer tokens are NEVER written to disk so portal login remains non-permanent.
+ * Persists portal UI filters, client list, and cached vehicles in app-private storage.
+ * Passwords, JWT tokens, and portal URLs are NEVER persisted to disk.
  */
 class PortalStore(context: Context) {
     private val cfgFile = File(context.filesDir, "portal_cfg_v1.json")
@@ -32,7 +31,6 @@ class PortalStore(context: Context) {
     private val fleetTmpFile = File(context.filesDir, "portal_fleet_v1.json.tmp")
 
     fun load(): PortalSavedState {
-        var baseUrl = VandeTrackPortalClient.DEFAULT_BASE_URL
         var lastUsername = ""
         var lastSyncMs = 0L
         var filterClient = ""
@@ -49,7 +47,6 @@ class PortalStore(context: Context) {
                     r.beginObject()
                     while (r.hasNext()) {
                         when (r.nextName()) {
-                            "baseUrl" -> baseUrl = r.nextScalarAsString()?.ifBlank { baseUrl } ?: baseUrl
                             "lastUsername" -> lastUsername = r.nextScalarAsString().orEmpty()
                             "lastSyncMs" -> lastSyncMs = r.nextScalarAsString()?.toLongOrNull() ?: 0L
                             "filterClient" -> filterClient = r.nextScalarAsString().orEmpty()
@@ -94,7 +91,6 @@ class PortalStore(context: Context) {
         }
 
         return PortalSavedState(
-            baseUrl = baseUrl,
             lastUsername = lastUsername,
             lastSyncMs = lastSyncMs,
             filter = PortalFilterState(
@@ -110,7 +106,6 @@ class PortalStore(context: Context) {
     }
 
     fun saveConfig(
-        baseUrl: String,
         lastUsername: String,
         lastSyncMs: Long,
         filter: PortalFilterState,
@@ -119,7 +114,6 @@ class PortalStore(context: Context) {
         try {
             BufferedWriter(OutputStreamWriter(FileOutputStream(cfgTmpFile), Charsets.UTF_8)).use { w ->
                 w.write("{")
-                w.write("\"baseUrl\":${jsonEscape(baseUrl)},")
                 w.write("\"lastUsername\":${jsonEscape(lastUsername)},")
                 w.write("\"lastSyncMs\":$lastSyncMs,")
                 w.write("\"filterClient\":${jsonEscape(filter.client)},")
@@ -145,23 +139,18 @@ class PortalStore(context: Context) {
     fun saveFleet(vehicles: List<PortalVehicle>) {
         try {
             BufferedWriter(OutputStreamWriter(FileOutputStream(fleetTmpFile), Charsets.UTF_8)).use { w ->
-                w.write("{\"data\":[")
+                w.write("{\"status\":\"Success\",\"data\":[")
                 vehicles.forEachIndexed { idx, v ->
                     if (idx > 0) w.write(",")
                     w.write("{")
-                    w.write("\"ouid\":${jsonEscape(v.ouid)},")
                     w.write("\"vehicleNo\":${jsonEscape(v.vehicleNo)},")
                     w.write("\"imei\":${jsonEscape(v.imei)},")
-                    w.write("\"simNo\":${jsonEscape(v.simNo)},")
                     w.write("\"clientUsername\":${jsonEscape(v.clientUsername)},")
                     w.write("\"transporterUsername\":${jsonEscape(v.transporterUsername)},")
                     w.write("\"companyName\":${jsonEscape(v.companyName)},")
-                    w.write("\"deviceType\":${jsonEscape(v.deviceType)},")
                     w.write("\"state\":${jsonEscape(v.state)},")
                     w.write("\"vehicleStatus\":${jsonEscape(v.vehicleStatus)},")
-                    w.write("\"deviceStatus\":${jsonEscape(v.deviceStatus)},")
-                    w.write("\"lu\":${jsonEscape(v.lastUpdated)},")
-                    w.write("\"port\":${jsonEscape(v.port)}")
+                    w.write("\"deviceStatus\":${jsonEscape(v.deviceStatus)}")
                     w.write("}")
                 }
                 w.write("]}")
@@ -170,14 +159,6 @@ class PortalStore(context: Context) {
                 fleetTmpFile.copyTo(fleetFile, overwrite = true)
                 fleetTmpFile.delete()
             }
-        } catch (_: Exception) {
-        }
-    }
-
-    fun clearFleet() {
-        try {
-            fleetFile.delete()
-            fleetTmpFile.delete()
         } catch (_: Exception) {
         }
     }

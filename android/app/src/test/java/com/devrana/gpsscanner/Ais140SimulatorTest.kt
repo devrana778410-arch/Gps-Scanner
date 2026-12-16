@@ -1,7 +1,6 @@
 package com.devrana.gpsscanner
 
 import com.devrana.gpsscanner.data.SimulatorUiConfig
-import com.devrana.gpsscanner.simulator.Ais140Packet
 import com.devrana.gpsscanner.simulator.GatewayPresets
 import com.devrana.gpsscanner.simulator.GeoLinkParser
 import com.devrana.gpsscanner.simulator.PacketConfig
@@ -10,81 +9,44 @@ import com.devrana.gpsscanner.simulator.SimulatorProfile
 import com.devrana.gpsscanner.simulator.SimulatorService
 import com.devrana.gpsscanner.simulator.SimulatorSnapshot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Date
 
 class Ais140SimulatorTest {
 
-    private val fixedDate = Date(1_735_000_000_000L)
-
     @Test
-    fun `cgm packet includes valid xor checksum and 64-char hmac signature`() {
-        val cfg = PacketConfig(
-            profile = SimulatorProfile.CGM,
-            imei = "866334071999821",
-            vehicleReg = "GJ16AV1234",
-            latitude = 21.7051,
-            longitude = 72.9959,
-            hmacKey = "6ac1197229afb43f",
-            seqNum = 7
+    fun `gateway presets and profiles expose zero plaintext ip port or protocol secrets`() {
+        assertTrue(GatewayPresets.ALL.size >= 8)
+        val ipRegex = Regex("""\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b""")
+        val forbiddenTokens = listOf(
+            "9031", "9032", "5001", "5011", "5012", "9999", "17003", "17008",
+            "6ac1197229afb43f", "TRAXINA", "ROADRPA", "\$NRM", "\$NMP", "\$LGN",
+            "\$HEL", "\$PVT", "\$EPB", "HMAC", "navilap", "commonlayer", ".gov.in", ".com"
         )
+        val combinedTexts = GatewayPresets.ALL.map { it.label } +
+            SimulatorProfile.entries.map { it.label }
 
-        val packet = Ais140Packet.buildCgmPacket(cfg, fixedDate)
-        assertTrue(packet.startsWith("\$NRM,ROADRPA,1.3.1,NR,07,L,866334071999821,GJ16AV1234,1,"))
-        assertTrue(packet.endsWith("\n"))
-
-        val trimmed = packet.removeSuffix("\n")
-        val splitIdx = trimmed.lastIndexOf(',')
-        assertTrue(splitIdx > 0)
-        val bodyWithXor = trimmed.substring(0, splitIdx)
-        val sig = trimmed.substring(splitIdx + 1)
-
-        assertEquals(64, sig.length)
-        assertTrue(Regex("^[0-9a-f]{64}$").matches(sig))
-
-        val starIdx = bodyWithXor.indexOf("()*")
-        assertTrue(starIdx > 0)
-        val preXorBody = bodyWithXor.substring(0, starIdx + 3)
-        val xorHex = bodyWithXor.substring(starIdx + 3)
-        assertEquals(2, xorHex.length)
-        assertEquals(Ais140Packet.computeHexChecksum(preXorBody), xorHex)
-        assertEquals(Ais140Packet.hmacSha256(cfg.hmacKey, bodyWithXor), sig)
+        for (text in combinedTexts) {
+            assertFalse("IP leaked in UI catalog: $text", ipRegex.containsMatchIn(text))
+            for (token in forbiddenTokens) {
+                assertFalse(
+                    "Secret token '$token' leaked in UI catalog: $text",
+                    text.contains(token, ignoreCase = true)
+                )
+            }
+        }
     }
 
     @Test
-    fun `gpcb psdn and vltd builders produce profile headers`() {
-        val base = PacketConfig(
-            imei = "864000008067928",
-            vehicleReg = "GJ01AC9999",
-            latitude = 23.0617,
-            longitude = 72.5802
-        )
-
-        val gpcb = Ais140Packet.buildPacketForProfile(base.copy(profile = SimulatorProfile.GPCB), fixedDate)
-        assertTrue(gpcb.startsWith("\$NMP,TRAXINA,4.0.27,NR,01,L,864000008067928,GJ01AC9999,"))
-        assertTrue(gpcb.endsWith("*"))
-
-        val psdn = Ais140Packet.buildPacketForProfile(base.copy(profile = SimulatorProfile.PSDN), fixedDate)
-        assertTrue(psdn.startsWith("\$NRM,PSDN,1.ONTC,NR,01,L,864000008067928,GJ01AC9999,"))
-        assertTrue(psdn.endsWith("*"))
-
-        val pvt = Ais140Packet.buildPacketForProfile(base.copy(profile = SimulatorProfile.VLTD), fixedDate)
-        assertTrue(pvt.startsWith("\$PVT,TRAXINA,4.1.01,NR,1,L,864000008067928,GJ01AC9999,"))
-
-        val lgn = Ais140Packet.buildLoginPacket(base)
-        assertEquals("\$LGN,GJ01AC9999,864000008067928,4.1.01,AIS140,23.061700,72.580200,*", lgn)
-
-        val hel = Ais140Packet.buildHealthPacket(base)
-        assertTrue(hel.startsWith("\$HEL,TRAXINA,4.1.01,864000008067928,"))
-
-        val emr = Ais140Packet.buildEmergencyPacket(base, mode = "EMR", now = fixedDate)
-        assertTrue(emr.startsWith("\$EPB,EMR,864000008067928,"))
-
-        val sem = Ais140Packet.buildEmergencyPacket(base, mode = "SEM", now = fixedDate)
-        assertTrue(sem.startsWith("\$EPB,SEM,864000008067928,"))
+    fun `preset resolution maps profiles deterministically`() {
+        assertEquals(SimulatorProfile.VLTD, GatewayPresets.byId(0).profile)
+        assertEquals(SimulatorProfile.GPCB, GatewayPresets.firstForProfile(SimulatorProfile.GPCB).profile)
+        assertEquals(SimulatorProfile.CGM, GatewayPresets.firstForProfile(SimulatorProfile.CGM).profile)
+        assertEquals(SimulatorProfile.PSDN, GatewayPresets.firstForProfile(SimulatorProfile.PSDN).profile)
+        assertEquals(0, PacketConfig().presetId)
     }
 
     @Test
@@ -123,12 +85,13 @@ class Ais140SimulatorTest {
     }
 
     @Test
-    fun `simulator config starts with empty imei and plate until fetched from vandetrack`() {
+    fun `simulator config starts with empty imei and plate until fetched from portal`() {
         val def = SimulatorUiConfig()
         assertEquals("", def.imei)
         assertEquals("", def.vehicleReg)
         assertEquals(false, def.batchMode)
         assertEquals("", def.batchVehiclesText)
+        assertEquals(0, def.presetId)
     }
 
     @Test
@@ -142,33 +105,5 @@ class Ais140SimulatorTest {
             SimulatorService.MAX_ALLOWED_PACKET_CAP,
             SimulatorService.normalizePacketCap(999_999)
         )
-    }
-
-    @Test
-    fun `cgm without hmac and psdn nmp format work independently`() {
-        val noHmacCgm = Ais140Packet.buildCgmPacket(
-            PacketConfig(
-                profile = SimulatorProfile.CGM,
-                imei = "866334071999821",
-                vehicleReg = "GJ16AV1234",
-                hmacKey = "6ac1197229afb43f",
-                useHmac = false
-            ),
-            fixedDate
-        )
-        assertTrue(noHmacCgm.startsWith("\$NRM,ROADRPA,1.3.1,"))
-        assertTrue(Regex("""\(\)\*[0-9A-F]{2}\n$""").containsMatchIn(noHmacCgm))
-
-        val nmpPsdn = Ais140Packet.buildPsdnPacket(
-            PacketConfig(
-                profile = SimulatorProfile.PSDN,
-                imei = "864000008067928",
-                vehicleReg = "GJ01AC9999",
-                psdnUseNmp = true
-            ),
-            fixedDate
-        )
-        assertTrue(nmpPsdn.startsWith("\$NMP,TRAXINA,4.0.27,NR,01,L,864000008067928,GJ01AC9999,"))
-        assertTrue(GatewayPresets.ALL.size >= 8)
     }
 }

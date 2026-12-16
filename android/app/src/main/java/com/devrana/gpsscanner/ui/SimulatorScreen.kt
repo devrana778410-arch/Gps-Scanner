@@ -196,12 +196,11 @@ fun SimulatorScreen(
                                 .background(bg)
                                 .border(1.dp, border, RoundedCornerShape(10.dp))
                                 .clickable(enabled = editable) {
+                                    val preset = GatewayPresets.firstForProfile(profile)
                                     onConfigChange(
                                         cfg.copy(
-                                            profile = profile,
-                                            host = profile.defaultHost,
-                                            port = profile.defaultPort.toString(),
-                                            emergencyPort = profile.emergencyPort.toString()
+                                            presetId = preset.id,
+                                            profile = preset.profile
                                         )
                                     )
                                 }
@@ -217,20 +216,8 @@ fun SimulatorScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = cfg.profile.banner,
-                    color = Color(0xFF94A3B8),
-                    fontSize = 11.sp
-                )
                 Spacer(Modifier.height(8.dp))
-                val matchingPreset = GatewayPresets.ALL.firstOrNull {
-                    it.profile == cfg.profile &&
-                        it.host == cfg.host &&
-                        it.port.toString() == cfg.port &&
-                        (cfg.profile != SimulatorProfile.CGM || it.useHmac == cfg.useHmac) &&
-                        (cfg.profile != SimulatorProfile.PSDN || it.psdnUseNmp == cfg.psdnUseNmp)
-                }
+                val matchingPreset = GatewayPresets.byId(cfg.presetId)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -250,12 +237,12 @@ fun SimulatorScreen(
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Offline Gateway Preset",
+                            text = "Gateway Preset",
                             color = Color(0xFF94A3B8),
                             fontSize = 10.sp
                         )
                         Text(
-                            text = matchingPreset?.label ?: "Custom (${cfg.host}:${cfg.port})",
+                            text = matchingPreset.label,
                             color = Color(0xFFF8FAFC),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -367,20 +354,20 @@ fun SimulatorScreen(
 
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
-                        value = if (isImeiVerified) cfg.imei else "",
-                        onValueChange = {},
-                        readOnly = true,
+                        value = cfg.imei,
+                        onValueChange = { onConfigChange(cfg.copy(imei = it.filter { c -> c.isDigit() }.take(15))) },
                         singleLine = true,
                         enabled = editable,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         label = {
                             Text(
-                                text = if (isImeiVerified) "IMEI (VandeTrack Verified)" else "IMEI (VandeTrack Only — Read-Only)",
+                                text = if (isImeiVerified) "IMEI (VandeTrack Verified)" else "IMEI (15 digits • VandeTrack Checked)",
                                 fontSize = 11.sp
                             )
                         },
                         placeholder = {
                             Text(
-                                text = "Fetch IMEI or Browse Portal to load",
+                                text = "Enter 15-digit IMEI or Fetch above",
                                 color = Color(0xFF64748B),
                                 fontSize = 13.sp
                             )
@@ -388,16 +375,16 @@ fun SimulatorScreen(
                         trailingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Lock,
-                                contentDescription = "Locked to VandeTrack",
+                                contentDescription = "Cross-checked against VandeTrack",
                                 tint = if (isImeiVerified) Color(0xFF34D399) else Color(0xFF64748B),
                                 modifier = Modifier.size(18.dp)
                             )
                         },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color(0xFF6EE7B7),
-                            unfocusedTextColor = Color(0xFF6EE7B7),
+                            focusedTextColor = if (isImeiVerified) Color(0xFF6EE7B7) else Color(0xFFF8FAFC),
+                            unfocusedTextColor = if (isImeiVerified) Color(0xFF6EE7B7) else Color(0xFFE2E8F0),
                             disabledTextColor = Color(0xFF94A3B8),
-                            focusedBorderColor = if (isImeiVerified) Color(0xFF10B981) else Color(0xFF334155),
+                            focusedBorderColor = Color(0xFF10B981),
                             unfocusedBorderColor = if (isImeiVerified) Color(0xFF10B981).copy(alpha = 0.6f) else Color(0xFF334155),
                             disabledBorderColor = Color(0xFF1E293B),
                             focusedLabelColor = Color(0xFF6EE7B7),
@@ -556,130 +543,14 @@ fun SimulatorScreen(
                 }
 
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DarkField(
-                        value = cfg.vendor,
-                        onValueChange = { onConfigChange(cfg.copy(vendor = it.trim().uppercase(Locale.US))) },
-                        label = "Vendor ID",
-                        enabled = editable,
-                        modifier = Modifier.weight(1f)
-                    )
-                    DarkField(
-                        value = cfg.firmware,
-                        onValueChange = { onConfigChange(cfg.copy(firmware = it.trim())) },
-                        label = "Firmware",
-                        enabled = editable,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (cfg.profile == SimulatorProfile.CGM) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DarkField(
-                            value = cfg.hmacKey,
-                            onValueChange = { onConfigChange(cfg.copy(hmacKey = it.trim())) },
-                            label = "HMAC Key (Hex)",
-                            enabled = editable && cfg.useHmac,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = if (cfg.useHmac) "HMAC ON" else "NO HMAC",
-                                color = if (cfg.useHmac) Color(0xFF6EE7B7) else Color(0xFFFBBF24),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Switch(
-                                checked = cfg.useHmac,
-                                enabled = editable,
-                                onCheckedChange = { onConfigChange(cfg.copy(useHmac = it)) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color(0xFF10B981),
-                                    checkedTrackColor = Color(0xFF064E3B)
-                                )
-                            )
-                        }
-                    }
-                }
-
-                if (cfg.profile == SimulatorProfile.PSDN) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(false to "\$NRM ONTC Format", true to "\$NMP Format").forEach { (useNmp, title) ->
-                            val selected = cfg.psdnUseNmp == useNmp
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) Color(0xFF10B981).copy(alpha = 0.2f) else Color(0xFF1E293B))
-                                    .border(1.dp, if (selected) Color(0xFF10B981) else Color(0xFF334155), RoundedCornerShape(8.dp))
-                                    .clickable(enabled = editable) { onConfigChange(cfg.copy(psdnUseNmp = useNmp)) }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = title,
-                                    color = if (selected) Color(0xFF6EE7B7) else Color(0xFFCBD5E1),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
                 DarkField(
-                    value = cfg.host,
-                    onValueChange = { onConfigChange(cfg.copy(host = it.trim())) },
-                    label = "Server Host / IP",
+                    value = cfg.intervalSec,
+                    onValueChange = { onConfigChange(cfg.copy(intervalSec = it.filter { c -> c.isDigit() })) },
+                    label = "Send Interval (seconds)",
                     enabled = editable,
+                    keyboardType = KeyboardType.Number,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DarkField(
-                        value = cfg.port,
-                        onValueChange = { onConfigChange(cfg.copy(port = it.filter { c -> c.isDigit() })) },
-                        label = "Port",
-                        enabled = editable,
-                        keyboardType = KeyboardType.Number,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (cfg.profile == SimulatorProfile.VLTD) {
-                        DarkField(
-                            value = cfg.emergencyPort,
-                            onValueChange = { onConfigChange(cfg.copy(emergencyPort = it.filter { c -> c.isDigit() })) },
-                            label = "SOS Port",
-                            enabled = editable,
-                            keyboardType = KeyboardType.Number,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    DarkField(
-                        value = cfg.intervalSec,
-                        onValueChange = { onConfigChange(cfg.copy(intervalSec = it.filter { c -> c.isDigit() })) },
-                        label = "Interval (s)",
-                        enabled = editable,
-                        keyboardType = KeyboardType.Number,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
             }
 
             // Location & RTO Card
@@ -856,8 +727,9 @@ fun SimulatorScreen(
                     }
                 }
 
-                val singleLockedOut = !cfg.batchMode && !isImeiVerified && !isRunning
-                val canSendSingleFrame = !cfg.batchMode && isImeiVerified
+                val singleMissingImei = !cfg.batchMode && cfg.imei.trim().length < 10 && !isRunning
+                val singleNeedsCheck = !cfg.batchMode && cfg.imei.trim().length >= 10 && !isImeiVerified && !isRunning
+                val canSendSingleFrame = !cfg.batchMode && !isFetchingSingleImei && cfg.imei.trim().length >= 10
 
                 Spacer(Modifier.height(6.dp))
                 if (snapshot.autoStoppedByCap && !isRunning) {
@@ -867,12 +739,19 @@ fun SimulatorScreen(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                } else if (singleLockedOut) {
+                } else if (singleMissingImei) {
                     Text(
-                        text = "VandeTrack-only lock: fetch or pick a verified IMEI above to start.",
+                        text = "Enter a 15-digit IMEI or fetch from VandeTrack above to start.",
                         color = Color(0xFFFBBF24),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                } else if (singleNeedsCheck) {
+                    Text(
+                        text = "Will cross-check IMEI on VandeTrack before starting.",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 } else if (cfg.batchMode) {
                     val targetCount = maxOf(1, parsedBatchPlates.size)
@@ -894,7 +773,9 @@ fun SimulatorScreen(
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = onStartStop,
-                    enabled = isRunning || (cfg.batchMode && !isResolvingBatch) || (!cfg.batchMode && isImeiVerified),
+                    enabled = isRunning ||
+                        (cfg.batchMode && !isResolvingBatch) ||
+                        (!cfg.batchMode && !isFetchingSingleImei && cfg.imei.trim().length >= 10),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
@@ -921,7 +802,8 @@ fun SimulatorScreen(
                             if (isResolvingBatch) "RESOLVING PORTAL IMEIs…"
                             else "START ${cfg.profile.label} BATCH PUSH (${parsedBatchPlates.size})"
                         } else {
-                            "START ${cfg.profile.label} DATA PUSH"
+                            if (isFetchingSingleImei) "VERIFYING VANDETRACK IMEI…"
+                            else "START ${cfg.profile.label} DATA PUSH"
                         },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
@@ -966,7 +848,7 @@ fun SimulatorScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("LGN" to "\$LGN", "HEL" to "\$HEL", "PVT" to "\$PVT").forEach { (cmd, label) ->
+                        listOf("LGN" to "Login", "HEL" to "Health", "PVT" to "Position").forEach { (cmd, label) ->
                             OutlinedButton(
                                 onClick = { onSendSingle(cmd) },
                                 enabled = canSendSingleFrame,
@@ -1038,12 +920,8 @@ fun SimulatorScreen(
             onSelect = { preset ->
                 onConfigChange(
                     cfg.copy(
-                        profile = preset.profile,
-                        host = preset.host,
-                        port = preset.port.toString(),
-                        emergencyPort = preset.emergencyPort.toString(),
-                        useHmac = preset.useHmac,
-                        psdnUseNmp = preset.psdnUseNmp
+                        presetId = preset.id,
+                        profile = preset.profile
                     )
                 )
                 showGatewayPicker = false
@@ -1196,25 +1074,28 @@ private fun GatewayPresetDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(GatewayPresets.ALL, key = { it.id }) { preset ->
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF0F172A))
                             .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
                             .clickable { onSelect(preset) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = preset.label,
                             color = Color(0xFF6EE7B7),
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = preset.subtitle,
+                            text = preset.profile.label,
                             color = Color(0xFF94A3B8),
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

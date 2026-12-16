@@ -165,7 +165,7 @@ fun TxLogsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = snapshot.activeProfile.banner,
+                    text = "Encrypted transport • status events only",
                     color = Color(0xFF94A3B8),
                     fontSize = 11.sp
                 )
@@ -208,13 +208,13 @@ fun TxLogsScreen(
                         modifier = Modifier.size(44.dp)
                     )
                     Text(
-                        text = "No TCP Socket Activity Yet",
+                        text = "No Gateway Activity Yet",
                         color = Color(0xFFE2E8F0),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Start AIS-140 Data Push or tap a manual packet button (\$LGN, \$HEL, \$PVT) to inspect raw frames and socket acknowledgements.",
+                        text = "Start Data Push or send a manual test frame to view transmission status and gateway acknowledgements.",
                         color = Color(0xFF94A3B8),
                         fontSize = 13.sp
                     )

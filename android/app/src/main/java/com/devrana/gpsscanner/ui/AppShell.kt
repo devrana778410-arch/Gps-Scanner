@@ -70,6 +70,7 @@ import com.devrana.gpsscanner.data.VandeTrackPortalClient
 import com.devrana.gpsscanner.domain.BatchVehicleResolution
 import com.devrana.gpsscanner.domain.PortalFilterEngine
 import com.devrana.gpsscanner.domain.PortalVehicle
+import com.devrana.gpsscanner.nativebridge.NativeVault
 import com.devrana.gpsscanner.simulator.BatchDeviceTarget
 import com.devrana.gpsscanner.simulator.PacketConfig
 import com.devrana.gpsscanner.simulator.RtoData
@@ -105,8 +106,11 @@ fun AppShell(
 
     val portalStore = remember { PortalStore(context.applicationContext) }
     val initialPortalState = remember { portalStore.load() }
-    var portalBaseUrl by remember { mutableStateOf(initialPortalState.baseUrl) }
     var portalLastUsername by remember { mutableStateOf(initialPortalState.lastUsername) }
+
+    LaunchedEffect(Unit) {
+        NativeVault.ensureInitialized(context.applicationContext)
+    }
     var portalLastSyncMs by remember { mutableStateOf(initialPortalState.lastSyncMs) }
     var portalFilter by remember { mutableStateOf(initialPortalState.filter) }
     var portalClients by remember { mutableStateOf(initialPortalState.clients) }
@@ -131,19 +135,15 @@ fun AppShell(
     var isFetchingSingleImei by remember { mutableStateOf(false) }
     var singleFetchFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
-    val verifiedImeiSet = remember(portalVehicles) {
-        portalVehicles.mapNotNull { v ->
-            v.imei.filter { it.isDigit() }.take(15).takeIf { it.length >= 10 }
-        }.toHashSet()
-    }
-    val isSingleImeiVerified = remember(simCfg.imei, verifiedImeiSet) {
+    // Live VandeTrack-verified IMEIs (imei -> vehicleNo) checked in the current session.
+    var liveVerifiedImeis by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val isSingleImeiVerified = remember(simCfg.imei, liveVerifiedImeis) {
         val clean = simCfg.imei.trim()
-        clean.length >= 10 && verifiedImeiSet.contains(clean)
+        clean.length >= 10 && liveVerifiedImeis.containsKey(clean)
     }
 
-    LaunchedEffect(portalBaseUrl, portalLastUsername, portalLastSyncMs, portalFilter, portalClients) {
+    LaunchedEffect(portalLastUsername, portalLastSyncMs, portalFilter, portalClients) {
         portalStore.saveConfig(
-            baseUrl = portalBaseUrl,
             lastUsername = portalLastUsername,
             lastSyncMs = portalLastSyncMs,
             filter = portalFilter,
@@ -195,12 +195,6 @@ fun AppShell(
     }
     val snapshot by snapshotFlow.collectAsStateWithLifecycle()
     val logs by logsFlow.collectAsStateWithLifecycle()
-
-    LaunchedEffect(verifiedImeiSet, simCfg.imei, snapshot.isRunning) {
-        if (!snapshot.isRunning && simCfg.imei.isNotBlank() && !verifiedImeiSet.contains(simCfg.imei.trim())) {
-            simCfg = simCfg.copy(imei = "")
-        }
-    }
 
     LaunchedEffect(simBinder, simCfg, snapshot.isRunning) {
         if (!snapshot.isRunning) {
@@ -269,32 +263,24 @@ fun AppShell(
         scope.launch { drawerState.close() }
     }
 
-    val parseNetworkTarget: () -> Triple<String, Int, Int>? = {
-        val host = simCfg.host.trim()
-        val port = simCfg.port.trim().toIntOrNull()
-        if (host.isEmpty() || port == null || port !in 1..65535) {
-            null
-        } else {
-            val emergPort = if (simCfg.emergencyPort.isBlank()) {
-                port
-            } else {
-                simCfg.emergencyPort.trim().toIntOrNull()
-            }
-            if (emergPort == null || emergPort !in 1..65535) null else Triple(host, port, emergPort)
-        }
-    }
-
     val runWithPortalAuth: (suspend (PortalSession) -> Unit) -> Unit = { action ->
         scope.launch {
+            if (!NativeVault.ensureInitialized(context.applicationContext)) {
+                isPortalBusy = false
+                isFetchingSingleImei = false
+                isResolvingBatch = false
+                Toast.makeText(context, "App integrity verification failed", Toast.LENGTH_LONG).show()
+                return@launch
+            }
             var active = portalSession
             if (active == null) {
-                val defaultUser = BuildConfig.PORTAL_DEFAULT_USER.trim()
-                val defaultPass = BuildConfig.PORTAL_DEFAULT_PASS
+                val defaultUser = NativeVault.nativePortalUser().trim()
+                val defaultPass = NativeVault.nativePortalPass()
                 if (!defaultCredsFailed && defaultUser.isNotBlank() && defaultPass.isNotBlank()) {
                     isPortalBusy = true
                     portalStatusMsg = "Auto signing in to VandeTrack…"
                     try {
-                        active = VandeTrackPortalClient.signIn(portalBaseUrl, defaultUser, defaultPass)
+                        active = VandeTrackPortalClient.signIn(defaultUser, defaultPass)
                         portalSession = active
                         portalLastUsername = active.username
                         isPortalBusy = false
@@ -332,11 +318,11 @@ fun AppShell(
                 action(active)
             } catch (_: PortalAuthExpiredException) {
                 portalSession = null
-                val defaultUser = BuildConfig.PORTAL_DEFAULT_USER.trim()
-                val defaultPass = BuildConfig.PORTAL_DEFAULT_PASS
+                val defaultUser = NativeVault.nativePortalUser().trim()
+                val defaultPass = NativeVault.nativePortalPass()
                 if (!defaultCredsFailed && defaultUser.isNotBlank() && defaultPass.isNotBlank()) {
                     try {
-                        val refreshed = VandeTrackPortalClient.signIn(portalBaseUrl, defaultUser, defaultPass)
+                        val refreshed = VandeTrackPortalClient.signIn(defaultUser, defaultPass)
                         portalSession = refreshed
                         portalLastUsername = refreshed.username
                         action(refreshed)
@@ -363,17 +349,24 @@ fun AppShell(
         isPortalBusy = true
         portalStatusMsg = "Syncing fleet from VandeTrack…"
         try {
-            val fetchedClients = VandeTrackPortalClient.fetchClients(portalBaseUrl, sess.token)
-            val fetchedVehicles = VandeTrackPortalClient.fetchFleet(portalBaseUrl, sess.token)
+            val fetchedClients = VandeTrackPortalClient.fetchClients(sess.token)
+            val fetchedVehicles = VandeTrackPortalClient.fetchFleet(sess.token)
             val syncMs = System.currentTimeMillis()
             portalClients = fetchedClients
             portalVehicles = fetchedVehicles
             portalLastSyncMs = syncMs
             portalStore.saveFleet(fetchedVehicles)
+            val syncedMap = buildMap<String, String> {
+                fetchedVehicles.forEach { v ->
+                    val ci = v.imei.filter { it.isDigit() }.take(15)
+                    if (ci.length >= 10) put(ci, v.vehicleNo.uppercase(Locale.US))
+                }
+            }
+            liveVerifiedImeis = liveVerifiedImeis + syncedMap
             val activeClient = portalFilter.client.ifBlank { fetchedClients.firstOrNull().orEmpty() }
             if (activeClient.isNotBlank()) {
                 val tMap = runCatching {
-                    VandeTrackPortalClient.fetchTransportersForClient(portalBaseUrl, sess.token, activeClient)
+                    VandeTrackPortalClient.fetchTransportersForClient(sess.token, activeClient)
                 }.getOrElse { err ->
                     if (err is PortalAuthExpiredException) throw err
                     emptyMap()
@@ -401,7 +394,7 @@ fun AppShell(
                 isPortalBusy = true
                 portalStatusMsg = "Looking up $cleanQuery live…"
                 try {
-                    val detail = VandeTrackPortalClient.lookupVehicleDetail(portalBaseUrl, sess.token, cleanQuery)
+                    val detail = VandeTrackPortalClient.lookupVehicleDetail(sess.token, cleanQuery)
                     if (detail != null) {
                         val updated = listOf(detail) + portalVehicles.filterNot {
                             it.vehicleNo.equals(detail.vehicleNo, ignoreCase = true)
@@ -432,7 +425,7 @@ fun AppShell(
         if (sess != null && client.isNotBlank()) {
             scope.launch {
                 try {
-                    val tMap = VandeTrackPortalClient.fetchTransportersForClient(portalBaseUrl, sess.token, client)
+                    val tMap = VandeTrackPortalClient.fetchTransportersForClient(sess.token, client)
                     if (tMap.isNotEmpty()) portalTransportersMap = tMap
                 } catch (_: PortalAuthExpiredException) {
                     portalSession = null
@@ -455,7 +448,6 @@ fun AppShell(
                 batchProgressText = "Fetching latest IMEIs (0/${plates.size})…"
                 try {
                     val result = VandeTrackPortalClient.resolveBatchVehicles(
-                        baseUrl = portalBaseUrl,
                         token = sess.token,
                         vehicleNumbers = plates,
                         onProgress = { done, total ->
@@ -480,10 +472,9 @@ fun AppShell(
                         Toast.makeText(context, "Could not resolve any IMEIs to start batch.", Toast.LENGTH_LONG).show()
                     } else {
                         val binder = simBinder
-                        val target = parseNetworkTarget()
                         val intervalSec = simCfg.intervalSec.trim().toLongOrNull()
                         val packetCap = simCfg.maxPackets.trim().toIntOrNull()
-                        if (binder != null && target != null && intervalSec != null && intervalSec > 0L &&
+                        if (binder != null && intervalSec != null && intervalSec > 0L &&
                             packetCap != null && packetCap in 1..SimulatorService.MAX_ALLOWED_PACKET_CAP
                         ) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -498,9 +489,6 @@ fun AppShell(
                             )
                             binder.updateConfig(simCfg.toPacketConfig())
                             binder.startBatchSimulation(
-                                host = target.first,
-                                port = target.second,
-                                emergPort = target.third,
                                 intervalMs = intervalSec * 1000L,
                                 packetCap = packetCap,
                                 devices = resolvedDevices
@@ -524,6 +512,72 @@ fun AppShell(
         }
     }
 
+    val verifySingleImeiWithVandeTrack: ((PacketConfig) -> Unit) -> Unit = { onVerified ->
+        val cleanImei = simCfg.imei.trim().filter { it.isDigit() }.take(15)
+        if (cleanImei.length < 10) {
+            singleFetchFeedback = "Enter a valid 15-digit IMEI or fetch by Vehicle No." to true
+            Toast.makeText(context, "Enter a valid 15-digit IMEI first", Toast.LENGTH_SHORT).show()
+        } else {
+            val cachedPlate = liveVerifiedImeis[cleanImei]
+            if (cachedPlate != null) {
+                val cfgToUse = if (simCfg.vehicleReg.isBlank() && cachedPlate.isNotBlank()) {
+                    simCfg.copy(imei = cleanImei, vehicleReg = cachedPlate).also { simCfg = it }
+                } else {
+                    simCfg.copy(imei = cleanImei)
+                }
+                onVerified(cfgToUse.toPacketConfig())
+            } else {
+                isFetchingSingleImei = true
+                singleFetchFeedback = if (portalSession == null) {
+                    "Signing in & verifying IMEI $cleanImei…" to false
+                } else {
+                    "Cross-checking IMEI $cleanImei on VandeTrack…" to false
+                }
+                runWithPortalAuth { sess ->
+                    isFetchingSingleImei = true
+                    singleFetchFeedback = "Cross-checking IMEI $cleanImei on VandeTrack…" to false
+                    try {
+                        val detail = VandeTrackPortalClient.lookupVehicleDetail(sess.token, cleanImei)
+                        val returnedImei = detail?.imei?.filter { it.isDigit() }?.take(15).orEmpty()
+                        if (detail != null && returnedImei == cleanImei) {
+                            val resolvedPlate = detail.vehicleNo.ifBlank { simCfg.vehicleReg }.uppercase(Locale.US)
+                            liveVerifiedImeis = liveVerifiedImeis + (cleanImei to resolvedPlate)
+                            val updated = listOf(detail) + portalVehicles.filterNot {
+                                it.vehicleNo.equals(detail.vehicleNo, ignoreCase = true)
+                            }
+                            portalVehicles = updated
+                            portalStore.saveFleet(updated)
+                            val updatedCfg = simCfg.copy(
+                                imei = cleanImei,
+                                vehicleReg = resolvedPlate
+                            )
+                            simCfg = updatedCfg
+                            singleFetchFeedback = "Verified: ${resolvedPlate.ifBlank { cleanImei }} -> $cleanImei (${detail.effectiveState})" to false
+                            onVerified(updatedCfg.toPacketConfig())
+                        } else {
+                            singleFetchFeedback = "Blocked: IMEI $cleanImei not found in VandeTrack." to true
+                            Toast.makeText(
+                                context,
+                                "IMEI $cleanImei does not exist in VandeTrack — cannot start.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: PortalAuthExpiredException) {
+                        singleFetchFeedback = null
+                        throw e
+                    } catch (e: Exception) {
+                        singleFetchFeedback = "Verification failed: ${e.message ?: "network error"}" to true
+                        Toast.makeText(context, singleFetchFeedback?.first, Toast.LENGTH_LONG).show()
+                    } finally {
+                        isFetchingSingleImei = false
+                    }
+                }
+            }
+        }
+    }
+
     val fetchSingleDeviceImei: () -> Unit = {
         val plate = simCfg.vehicleReg.trim().uppercase(Locale.US)
         if (plate.length < 4) {
@@ -536,19 +590,21 @@ fun AppShell(
                 isFetchingSingleImei = true
                 singleFetchFeedback = "Fetching latest IMEI for $plate…" to false
                 try {
-                    val detail = VandeTrackPortalClient.lookupVehicleDetail(portalBaseUrl, sess.token, plate)
+                    val detail = VandeTrackPortalClient.lookupVehicleDetail(sess.token, plate)
                     val cleanImei = detail?.imei?.filter { it.isDigit() }?.take(15).orEmpty()
                     if (detail != null && cleanImei.length >= 10) {
+                        val resolvedPlate = detail.vehicleNo.ifBlank { plate }.uppercase(Locale.US)
+                        liveVerifiedImeis = liveVerifiedImeis + (cleanImei to resolvedPlate)
                         simCfg = simCfg.copy(
                             imei = cleanImei,
-                            vehicleReg = detail.vehicleNo.ifBlank { plate }.uppercase(Locale.US)
+                            vehicleReg = resolvedPlate
                         )
                         val updated = listOf(detail) + portalVehicles.filterNot {
                             it.vehicleNo.equals(detail.vehicleNo, ignoreCase = true)
                         }
                         portalVehicles = updated
                         portalStore.saveFleet(updated)
-                        singleFetchFeedback = "${detail.vehicleNo} -> $cleanImei (${detail.effectiveState})" to false
+                        singleFetchFeedback = "$resolvedPlate -> $cleanImei (${detail.effectiveState})" to false
                         Toast.makeText(context, "Loaded IMEI $cleanImei", Toast.LENGTH_SHORT).show()
                     } else {
                         singleFetchFeedback = "No active IMEI found for $plate on VandeTrack." to true
@@ -572,12 +628,16 @@ fun AppShell(
             Toast.makeText(context, "Stop active simulator before loading vehicle IMEI", Toast.LENGTH_LONG).show()
         } else {
             val cleanImei = vehicle.imei.filter { it.isDigit() }.take(15)
+            val cleanPlate = vehicle.vehicleNo.uppercase(Locale.US)
+            if (cleanImei.length >= 10) {
+                liveVerifiedImeis = liveVerifiedImeis + (cleanImei to cleanPlate)
+            }
             simCfg = simCfg.copy(
                 batchMode = false,
                 imei = cleanImei,
-                vehicleReg = vehicle.vehicleNo.uppercase(Locale.US)
+                vehicleReg = cleanPlate
             )
-            singleFetchFeedback = "${vehicle.vehicleNo} -> $cleanImei (${vehicle.effectiveState})" to false
+            singleFetchFeedback = "$cleanPlate -> $cleanImei (${vehicle.effectiveState})" to false
             Toast.makeText(context, "Loaded ${vehicle.vehicleNo} (${vehicle.imei})", Toast.LENGTH_SHORT).show()
             showPortalPickerDialog = false
             currentDestination = AppDestination.SIMULATOR
@@ -674,80 +734,69 @@ fun AppShell(
                     if (snapshot.isRunning) {
                         binder.stopSimulation()
                     } else {
-                        val target = parseNetworkTarget()
                         val intervalSec = simCfg.intervalSec.trim().toLongOrNull()
                         val packetCap = simCfg.maxPackets.trim().toIntOrNull()
-                        if (target == null || intervalSec == null || intervalSec <= 0L ||
+                        if (intervalSec == null || intervalSec <= 0L ||
                             packetCap == null || packetCap !in 1..SimulatorService.MAX_ALLOWED_PACKET_CAP
                         ) {
                             Toast.makeText(
                                 context,
-                                "Enter valid Host, Port (1-65535), Interval (> 0s), and Packet Cap (1-${SimulatorService.MAX_ALLOWED_PACKET_CAP})",
+                                "Enter valid Interval (> 0s) and Packet Cap (1-${SimulatorService.MAX_ALLOWED_PACKET_CAP})",
                                 Toast.LENGTH_LONG
                             ).show()
                             return@SimulatorScreen
                         }
                         if (simCfg.batchMode) {
                             resolveAndMaybeStartBatch(true)
-                        } else if (!isSingleImeiVerified) {
-                            Toast.makeText(
-                                context,
-                                "Fetch or pick a verified IMEI from VandeTrack first",
-                                Toast.LENGTH_LONG
-                            ).show()
                         } else {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                                PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            verifySingleImeiWithVandeTrack { verifiedPacketCfg ->
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                ContextCompat.startForegroundService(
+                                    context,
+                                    Intent(context, SimulatorService::class.java)
+                                )
+                                binder.updateConfig(verifiedPacketCfg)
+                                binder.startSimulation(
+                                    intervalMs = intervalSec * 1000L,
+                                    packetCap = packetCap
+                                )
                             }
-                            ContextCompat.startForegroundService(
-                                context,
-                                Intent(context, SimulatorService::class.java)
-                            )
-                            binder.updateConfig(simCfg.toPacketConfig())
-                            binder.startSimulation(
-                                host = target.first,
-                                port = target.second,
-                                emergPort = target.third,
-                                intervalMs = intervalSec * 1000L,
-                                packetCap = packetCap
-                            )
                         }
                     }
                 },
                 onSos = { mode ->
                     val binder = simBinder ?: return@SimulatorScreen
-                    if (simCfg.batchMode || !isSingleImeiVerified) {
-                        Toast.makeText(context, "Fetch a VandeTrack IMEI first", Toast.LENGTH_SHORT).show()
+                    if (simCfg.batchMode) {
+                        Toast.makeText(context, "SOS sends in Single Device mode only", Toast.LENGTH_SHORT).show()
                         return@SimulatorScreen
                     }
-                    val target = parseNetworkTarget()
-                    if (target == null) {
-                        Toast.makeText(context, "Enter valid Server Host and Port", Toast.LENGTH_SHORT).show()
-                        return@SimulatorScreen
+                    verifySingleImeiWithVandeTrack { verifiedPacketCfg ->
+                        binder.updateConfig(verifiedPacketCfg)
+                        binder.triggerSos(mode)
+                        Toast.makeText(context, "Sent emergency frame", Toast.LENGTH_SHORT).show()
                     }
-                    binder.updateTarget(target.first, target.second, target.third)
-                    binder.updateConfig(simCfg.toPacketConfig())
-                    binder.triggerSos(mode)
-                    Toast.makeText(context, "Sent $mode emergency frame", Toast.LENGTH_SHORT).show()
                 },
                 onSendSingle = { packetType ->
                     val binder = simBinder ?: return@SimulatorScreen
-                    if (simCfg.batchMode || !isSingleImeiVerified) {
-                        Toast.makeText(context, "Fetch a VandeTrack IMEI first", Toast.LENGTH_SHORT).show()
+                    if (simCfg.batchMode) {
+                        Toast.makeText(context, "Test frame sends in Single Device mode only", Toast.LENGTH_SHORT).show()
                         return@SimulatorScreen
                     }
-                    val target = parseNetworkTarget()
-                    if (target == null) {
-                        Toast.makeText(context, "Enter valid Server Host and Port", Toast.LENGTH_SHORT).show()
-                        return@SimulatorScreen
+                    val kind = when (packetType) {
+                        "LGN" -> NativeVault.PACKET_LGN
+                        "HEL" -> NativeVault.PACKET_HEL
+                        else -> NativeVault.PACKET_PVT
                     }
-                    binder.updateTarget(target.first, target.second, target.third)
-                    binder.updateConfig(simCfg.toPacketConfig())
-                    binder.sendSinglePacket(packetType)
-                    Toast.makeText(context, "Queued $packetType packet", Toast.LENGTH_SHORT).show()
+                    verifySingleImeiWithVandeTrack { verifiedPacketCfg ->
+                        binder.updateConfig(verifiedPacketCfg)
+                        binder.sendSinglePacket(kind, packetType)
+                        Toast.makeText(context, "Queued frame", Toast.LENGTH_SHORT).show()
+                    }
                 }
             )
 
@@ -814,25 +863,29 @@ fun AppShell(
     }
 
     if (showPortalLoginDialog) {
+        val defaultUserFallback = remember {
+            if (NativeVault.ensureInitialized(context.applicationContext)) {
+                NativeVault.nativePortalUser()
+            } else {
+                ""
+            }
+        }
         PortalLoginDialog(
-            initialBaseUrl = portalBaseUrl,
-            initialUsername = portalLastUsername.ifBlank { BuildConfig.PORTAL_DEFAULT_USER },
+            initialUsername = portalLastUsername.ifBlank { defaultUserFallback },
             isSigningIn = isSigningIn,
             errorMessage = loginErrorMsg,
-            onSubmit = { urlInput, userInput, passInput ->
-                val cleanUrl = VandeTrackPortalClient.normalizeBaseUrl(urlInput)
+            onSubmit = { userInput, passInput ->
                 val cleanUser = userInput.trim()
                 if (cleanUser.isBlank() || passInput.isBlank()) {
                     loginErrorMsg = "Enter both Username and Password"
                     return@PortalLoginDialog
                 }
-                portalBaseUrl = cleanUrl
                 portalLastUsername = cleanUser
                 isSigningIn = true
                 loginErrorMsg = null
                 scope.launch {
                     try {
-                        val session = VandeTrackPortalClient.signIn(cleanUrl, cleanUser, passInput)
+                        val session = VandeTrackPortalClient.signIn(cleanUser, passInput)
                         portalSession = session
                         showPortalLoginDialog = false
                         val pending = pendingPortalAction
@@ -1022,14 +1075,10 @@ private fun copyToClipboard(
 }
 
 private fun SimulatorUiConfig.toPacketConfig(): PacketConfig = PacketConfig(
+    presetId = presetId,
     profile = profile,
     imei = imei.trim(),
-    vehicleReg = vehicleReg.trim().ifEmpty { "GJ01AC0000" },
-    firmware = firmware.trim().ifEmpty { "4.1.01" },
-    vendor = vendor.trim().ifEmpty { "TRAXINA" },
+    vehicleReg = vehicleReg.trim(),
     latitude = latitude.toDoubleOrNull() ?: 21.705100,
-    longitude = longitude.toDoubleOrNull() ?: 72.995900,
-    hmacKey = hmacKey.trim(),
-    useHmac = useHmac,
-    psdnUseNmp = psdnUseNmp
+    longitude = longitude.toDoubleOrNull() ?: 72.995900
 )

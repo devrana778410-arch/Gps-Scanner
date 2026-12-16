@@ -4,6 +4,7 @@ __pycache__/
 # Android build outputs & local environment
 android/.gradle/
 android/local.properties
+android/app/.cxx/
 android/app/build/
 android/build/
 android/*.iml

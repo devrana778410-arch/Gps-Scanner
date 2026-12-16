@@ -1,23 +1,17 @@
 package com.devrana.gpsscanner.data
 
 import android.content.Context
+import com.devrana.gpsscanner.simulator.GatewayPresets
 import com.devrana.gpsscanner.simulator.SimulatorProfile
 import org.json.JSONObject
 import java.io.File
 
 data class SimulatorUiConfig(
+    val presetId: Int = 0,
     val profile: SimulatorProfile = SimulatorProfile.VLTD,
-    val host: String = SimulatorProfile.VLTD.defaultHost,
-    val port: String = SimulatorProfile.VLTD.defaultPort.toString(),
-    val emergencyPort: String = SimulatorProfile.VLTD.emergencyPort.toString(),
     val intervalSec: String = "10",
     val imei: String = "",
     val vehicleReg: String = "",
-    val vendor: String = "TRAXINA",
-    val firmware: String = "4.1.01",
-    val hmacKey: String = "6ac1197229afb43f",
-    val useHmac: Boolean = true,
-    val psdnUseNmp: Boolean = false,
     val rtoCode: String = "GJ-16",
     val latitude: String = "21.705100",
     val longitude: String = "72.995900",
@@ -27,7 +21,8 @@ data class SimulatorUiConfig(
 )
 
 /**
- * Atomically saves the last used AIS-140 Simulator configuration across app restarts.
+ * Atomically saves non-sensitive simulator UI selections (preset ID, location, cap, batch mode).
+ * Hosts, ports, HMAC keys, and protocol secrets are never written to disk.
  */
 class SimulatorConfigStore(context: Context) {
     private val file = File(context.filesDir, "simulator_cfg_v1.json")
@@ -38,21 +33,17 @@ class SimulatorConfigStore(context: Context) {
         return try {
             val obj = JSONObject(file.readText(Charsets.UTF_8))
             val profName = obj.optString("profile", SimulatorProfile.VLTD.name)
-            val profile = SimulatorProfile.entries.firstOrNull { it.name == profName }
+            val parsedProfile = SimulatorProfile.entries.firstOrNull { it.name == profName }
                 ?: SimulatorProfile.VLTD
+            val savedPresetId = obj.optInt("presetId", parsedProfile.defaultPresetId)
+            val preset = GatewayPresets.ALL.firstOrNull { it.id == savedPresetId }
+                ?: GatewayPresets.firstForProfile(parsedProfile)
             SimulatorUiConfig(
-                profile = profile,
-                host = obj.optString("host", profile.defaultHost),
-                port = obj.optString("port", profile.defaultPort.toString()),
-                emergencyPort = obj.optString("emergencyPort", profile.emergencyPort.toString()),
+                presetId = preset.id,
+                profile = preset.profile,
                 intervalSec = obj.optString("intervalSec", "10"),
                 imei = obj.optString("imei", ""),
                 vehicleReg = obj.optString("vehicleReg", ""),
-                vendor = obj.optString("vendor", "TRAXINA"),
-                firmware = obj.optString("firmware", "4.1.01"),
-                hmacKey = obj.optString("hmacKey", "6ac1197229afb43f"),
-                useHmac = obj.optBoolean("useHmac", true),
-                psdnUseNmp = obj.optBoolean("psdnUseNmp", false),
                 rtoCode = obj.optString("rtoCode", "GJ-16"),
                 latitude = obj.optString("latitude", "21.705100"),
                 longitude = obj.optString("longitude", "72.995900"),
@@ -68,18 +59,11 @@ class SimulatorConfigStore(context: Context) {
     fun save(cfg: SimulatorUiConfig) {
         try {
             val obj = JSONObject().apply {
+                put("presetId", cfg.presetId)
                 put("profile", cfg.profile.name)
-                put("host", cfg.host)
-                put("port", cfg.port)
-                put("emergencyPort", cfg.emergencyPort)
                 put("intervalSec", cfg.intervalSec)
                 put("imei", cfg.imei)
                 put("vehicleReg", cfg.vehicleReg)
-                put("vendor", cfg.vendor)
-                put("firmware", cfg.firmware)
-                put("hmacKey", cfg.hmacKey)
-                put("useHmac", cfg.useHmac)
-                put("psdnUseNmp", cfg.psdnUseNmp)
                 put("rtoCode", cfg.rtoCode)
                 put("latitude", cfg.latitude)
                 put("longitude", cfg.longitude)

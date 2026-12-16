@@ -15,14 +15,6 @@ import java.io.StringReader
 class VandeTrackPortalTest {
 
     @Test
-    fun normalizeBaseUrl_handlesSchemesTrailingSlashesAndGpsSuffix() {
-        assertEquals(VandeTrackPortalClient.DEFAULT_BASE_URL, VandeTrackPortalClient.normalizeBaseUrl(""))
-        assertEquals("https://navilap.com", VandeTrackPortalClient.normalizeBaseUrl("navilap.com/"))
-        assertEquals("https://navilap.com", VandeTrackPortalClient.normalizeBaseUrl("https://navilap.com/gps/"))
-        assertEquals("http://localhost:8080", VandeTrackPortalClient.normalizeBaseUrl("http://localhost:8080/gps"))
-    }
-
-    @Test
     fun parseSignInJson_extractsBearerTokenAndProfileMetadata() {
         val sample = """
             {

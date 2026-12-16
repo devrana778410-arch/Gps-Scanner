@@ -13,6 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.devrana.gpsscanner.MainActivity
+import com.devrana.gpsscanner.nativebridge.NativeVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,9 +28,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.SocketTimeoutException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,8 +71,8 @@ data class SimulatorSnapshot(
 )
 
 /**
- * Foreground Service managing single- or multi-device TCP telemetry streaming to Parivahan VLTD, GPCB, CGM, and PSDN.
- * Enforces a configurable packet cap and throttles notification updates to stay stable over long runs.
+ * Foreground Service managing single- or multi-device telemetry streaming through NativeVault.
+ * Never logs hosts, ports, HMAC signatures, or raw payload strings.
  */
 class SimulatorService : Service() {
 
@@ -87,7 +85,6 @@ class SimulatorService : Service() {
         private const val MIN_NOTIFICATION_INTERVAL_MS = 1_500L
         private const val BATCH_STAGGER_MS = 75L
 
-        /** Clamps user-entered packet cap into a safe positive bound [1, MAX_ALLOWED_PACKET_CAP]. */
         fun normalizePacketCap(rawCap: Int): Int =
             if (rawCap <= 0) DEFAULT_PACKET_CAP else rawCap.coerceAtMost(MAX_ALLOWED_PACKET_CAP)
     }
@@ -103,8 +100,8 @@ class SimulatorService : Service() {
 
     private val stateLock = Any()
     private val logLock = Any()
-    private val socketLock = Any()
-    private val activeSockets = linkedSetOf<Socket>()
+    private val fdLock = Any()
+    private val activeFds = linkedSetOf<Int>()
 
     @Volatile
     private var packetsSent = 0
@@ -122,9 +119,6 @@ class SimulatorService : Service() {
     private var lastNotificationAtMs = 0L
 
     var config = PacketConfig()
-    var serverHost = SimulatorProfile.VLTD.defaultHost
-    var serverPort = SimulatorProfile.VLTD.defaultPort
-    var emergencyPort = SimulatorProfile.VLTD.emergencyPort
     var sendIntervalMs = 10_000L
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -134,32 +128,20 @@ class SimulatorService : Service() {
         val logs: StateFlow<List<TxLogEntry>> get() = this@SimulatorService.logs
 
         fun startSimulation(
-            host: String,
-            port: Int,
-            emergPort: Int,
             intervalMs: Long,
             packetCap: Int = DEFAULT_PACKET_CAP
         ) {
-            serverHost = host
-            serverPort = port
-            emergencyPort = emergPort
             sendIntervalMs = intervalMs
             maxPackets = normalizePacketCap(packetCap)
             startSimulatorLoop(devices = emptyList())
         }
 
         fun startBatchSimulation(
-            host: String,
-            port: Int,
-            emergPort: Int,
             intervalMs: Long,
             packetCap: Int = DEFAULT_PACKET_CAP,
             devices: List<BatchDeviceTarget>
         ) {
             if (devices.isEmpty()) return
-            serverHost = host
-            serverPort = port
-            emergencyPort = emergPort
             sendIntervalMs = intervalMs
             maxPackets = normalizePacketCap(packetCap)
             startSimulatorLoop(devices = devices)
@@ -169,18 +151,33 @@ class SimulatorService : Service() {
             stopSimulatorLoop(autoStopped = false)
         }
 
-        fun sendSinglePacket(packetType: String) {
+        fun sendSinglePacket(packetKind: Int, label: String) {
             serviceScope.launch {
                 val cfg = nextSinglePacketConfig()
-                sendInstantPacketFor(cfg, packetType = packetType, deviceTag = "", partOfLoop = false)
+                sendInstantPacketFor(
+                    cfg = cfg,
+                    packetKind = packetKind,
+                    packetLabel = label,
+                    useEmergency = false,
+                    deviceTag = "",
+                    partOfLoop = false
+                )
             }
         }
 
         fun triggerSos(mode: String) {
             emergencyMode = mode
+            val kind = if (mode == "EMR") NativeVault.PACKET_EMR else NativeVault.PACKET_SEM
             serviceScope.launch {
                 val cfg = nextSinglePacketConfig()
-                sendInstantPacketFor(cfg, packetType = mode, deviceTag = "", partOfLoop = false)
+                sendInstantPacketFor(
+                    cfg = cfg,
+                    packetKind = kind,
+                    packetLabel = mode,
+                    useEmergency = true,
+                    deviceTag = "",
+                    partOfLoop = false
+                )
             }
         }
 
@@ -192,12 +189,6 @@ class SimulatorService : Service() {
         fun updateCap(packetCap: Int) {
             maxPackets = normalizePacketCap(packetCap)
             publishStatus(_snapshot.value.status)
-        }
-
-        fun updateTarget(host: String, port: Int, emergPort: Int) {
-            serverHost = host
-            serverPort = port
-            emergencyPort = emergPort
         }
 
         fun clearLogs() {
@@ -212,6 +203,7 @@ class SimulatorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NativeVault.ensureInitialized(applicationContext)
         createNotificationChannel()
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -219,7 +211,7 @@ class SimulatorService : Service() {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification("Simulator Ready"), type)
-        appendLog("Simulator service initialized", TxLogLevel.INFO)
+        appendLog("Simulator service ready", TxLogLevel.INFO)
     }
 
     override fun onDestroy() {
@@ -228,42 +220,28 @@ class SimulatorService : Service() {
         super.onDestroy()
     }
 
-    private fun registerSocket(sock: Socket) {
-        synchronized(socketLock) {
-            activeSockets.add(sock)
+    private fun registerFd(fd: Int) {
+        if (fd < 0) return
+        synchronized(fdLock) {
+            activeFds.add(fd)
         }
     }
 
-    private fun closeTrackedSocket(sock: Socket?) {
-        if (sock == null) return
-        synchronized(socketLock) {
-            activeSockets.remove(sock)
+    private fun closeTrackedFd(fd: Int) {
+        if (fd < 0) return
+        val removed = synchronized(fdLock) { activeFds.remove(fd) }
+        if (removed) {
+            NativeVault.nativeCloseSocket(fd)
         }
-        closeSocketQuietly(sock)
     }
 
-    private fun closeAllSockets() {
-        val snapshotSockets = synchronized(socketLock) {
-            val copy = activeSockets.toList()
-            activeSockets.clear()
+    private fun closeAllFds() {
+        val snapshotFds = synchronized(fdLock) {
+            val copy = activeFds.toList()
+            activeFds.clear()
             copy
         }
-        snapshotSockets.forEach { closeSocketQuietly(it) }
-    }
-
-    private fun closeSocketQuietly(sock: Socket) {
-        try {
-            sock.shutdownInput()
-        } catch (_: Throwable) {
-        }
-        try {
-            sock.shutdownOutput()
-        } catch (_: Throwable) {
-        }
-        try {
-            sock.close()
-        } catch (_: Throwable) {
-        }
+        snapshotFds.forEach { NativeVault.nativeCloseSocket(it) }
     }
 
     private fun isCapReached(): Boolean = synchronized(stateLock) {
@@ -275,9 +253,6 @@ class SimulatorService : Service() {
         return config.copy(seqNum = nextSeq)
     }
 
-    /**
-     * Atomically records a transmitted packet, logs it, and returns true if the streaming packet cap has been reached.
-     */
     private fun recordPacketSentAndCheckCap(
         partOfLoop: Boolean,
         logMessage: (Int) -> String
@@ -296,51 +271,54 @@ class SimulatorService : Service() {
         appendLog(logMessage(count), TxLogLevel.TX)
         publishStatus(if (isRunning) SimulatorStatus.SENDING else SimulatorStatus.STOPPED)
         val prefix = if (devCount > 1) "Batch ($devCount dev)" else config.profile.label
-        updateNotification("Sent: $count/$cap pkts ($prefix)")
+        updateNotification("Sent: $count/$cap ($prefix)")
         return hitCap
     }
 
-    private suspend fun ensureWorkerSocket(
-        current: Socket?,
-        host: String,
-        port: Int,
+    private suspend fun ensureWorkerFd(
+        currentFd: Int,
+        presetId: Int,
+        presetLabel: String,
         timeoutMs: Int,
         retryDelayMs: Long,
         deviceTag: String
-    ): Socket? = withContext(Dispatchers.IO) {
-        if (current != null && !current.isClosed && current.isConnected) {
-            return@withContext current
-        }
-        closeTrackedSocket(current)
+    ): Int = withContext(Dispatchers.IO) {
+        if (currentFd >= 0) return@withContext currentFd
+
         var attempt = 0
         while (isActive && isRunning && !isCapReached()) {
             attempt++
-            appendLog("Connecting$deviceTag to $host:$port (attempt $attempt)…", TxLogLevel.WARNING)
+            appendLog("Connecting$deviceTag ($presetLabel, attempt $attempt)…", TxLogLevel.WARNING)
             publishStatus(SimulatorStatus.CONNECTING)
-            updateNotification("Connecting to $host…")
+            updateNotification("Connecting ($presetLabel)…")
 
-            try {
-                val sock = Socket()
-                sock.soTimeout = 15_000
-                sock.connect(InetSocketAddress(host, port), timeoutMs)
-                registerSocket(sock)
-                appendLog("Connected$deviceTag to $host:$port", TxLogLevel.SUCCESS)
+            val fd = NativeVault.nativeConnectSocket(
+                presetId = presetId,
+                useEmergency = false,
+                connectTimeoutMs = timeoutMs,
+                ioTimeoutMs = 15_000
+            )
+            if (fd >= 0) {
+                registerFd(fd)
+                appendLog("Connected$deviceTag ($presetLabel)", TxLogLevel.SUCCESS)
                 publishStatus(SimulatorStatus.CONNECTED)
-                updateNotification("Connected to $host:$port", force = true)
-                return@withContext sock
-            } catch (e: Exception) {
-                appendLog(
-                    "Connect failed$deviceTag (attempt $attempt): ${e.message ?: "Connection timed out"}",
-                    TxLogLevel.ERROR
-                )
-                delay(retryDelayMs)
+                updateNotification("Connected ($presetLabel)", force = true)
+                return@withContext fd
             }
+            appendLog("Connect timed out$deviceTag (attempt $attempt)", TxLogLevel.ERROR)
+            delay(retryDelayMs)
         }
-        null
+        -1
     }
 
     private fun startSimulatorLoop(devices: List<BatchDeviceTarget>) {
         if (isRunning) return
+        if (!NativeVault.ensureInitialized(applicationContext)) {
+            appendLog("Security verification failed — cannot start", TxLogLevel.ERROR)
+            publishStatus(SimulatorStatus.ERROR)
+            return
+        }
+
         val targets = if (devices.isNotEmpty()) {
             devices
         } else {
@@ -359,14 +337,14 @@ class SimulatorService : Service() {
         loopJob?.cancel()
         loopJob = serviceScope.launch {
             val baseCfg = config
-            val profile = baseCfg.profile
+            val preset = GatewayPresets.byId(baseCfg.presetId)
             publishStatus(SimulatorStatus.CONNECTING)
             val modeDesc = if (targets.size > 1) "${targets.size} devices simultaneously" else targets.first().vehicleReg
             appendLog(
-                "Starting ${profile.label} Push ($modeDesc) -> $serverHost:$serverPort (Interval: ${sendIntervalMs / 1000}s, Cap: $maxPackets)",
+                "Starting ${preset.label} ($modeDesc • ${sendIntervalMs / 1000}s interval • Cap $maxPackets)",
                 TxLogLevel.INFO
             )
-            updateNotification("Starting ${profile.label} ($modeDesc)…", force = true)
+            updateNotification("Starting ${preset.label} ($modeDesc)…", force = true)
 
             supervisorScope {
                 targets.forEachIndexed { idx, target ->
@@ -379,29 +357,23 @@ class SimulatorService : Service() {
                             imei = target.imei,
                             vehicleReg = target.vehicleReg
                         )
-                        val tag = if (isBatch || targets.size > 1) " • ${target.vehicleReg}" else ""
-                        when (profile) {
+                        val tag = if (isBatch || targets.size > 1) " [${target.vehicleReg}]" else ""
+                        when (baseCfg.profile) {
                             SimulatorProfile.VLTD -> runVltdWorker(deviceCfg, tag)
                             SimulatorProfile.GPCB -> runPersistentTcpWorker(
                                 deviceConfig = deviceCfg,
+                                presetLabel = preset.label,
                                 deviceTag = tag,
                                 timeoutMs = 500,
-                                retryDelayMs = 250L,
-                                packetBuilder = Ais140Packet::buildGpcbPacket
+                                retryDelayMs = 250L
                             )
-                            SimulatorProfile.CGM -> runPersistentTcpWorker(
-                                deviceConfig = deviceCfg,
-                                deviceTag = tag,
-                                timeoutMs = 10_000,
-                                retryDelayMs = 5_000L,
-                                packetBuilder = Ais140Packet::buildCgmPacket
-                            )
+                            SimulatorProfile.CGM,
                             SimulatorProfile.PSDN -> runPersistentTcpWorker(
                                 deviceConfig = deviceCfg,
+                                presetLabel = preset.label,
                                 deviceTag = tag,
                                 timeoutMs = 10_000,
-                                retryDelayMs = 5_000L,
-                                packetBuilder = Ais140Packet::buildPsdnPacket
+                                retryDelayMs = 5_000L
                             )
                         }
                     }
@@ -422,12 +394,12 @@ class SimulatorService : Service() {
 
         appendLog("--- Login & Health Sequence$deviceTag ---", TxLogLevel.INFO)
         if (!isActive || !isRunning || isCapReached()) return
-        sendInstantPacketFor(nextCfg(), "LGN", deviceTag, partOfLoop = true)
+        sendInstantPacketFor(nextCfg(), NativeVault.PACKET_LGN, "LGN", false, deviceTag, partOfLoop = true)
         if (!isActive || !isRunning || isCapReached()) return
 
         delay(1000)
         if (!isActive || !isRunning || isCapReached()) return
-        sendInstantPacketFor(nextCfg(), "HEL", deviceTag, partOfLoop = true)
+        sendInstantPacketFor(nextCfg(), NativeVault.PACKET_HEL, "HEL", false, deviceTag, partOfLoop = true)
         if (!isActive || !isRunning || isCapReached()) return
 
         delay(1000)
@@ -436,17 +408,17 @@ class SimulatorService : Service() {
 
         while (isActive && isRunning && !isCapReached()) {
             cycle++
-            sendInstantPacketFor(nextCfg(), "PVT", deviceTag, partOfLoop = true)
+            sendInstantPacketFor(nextCfg(), NativeVault.PACKET_PVT, "PVT", false, deviceTag, partOfLoop = true)
             if (!isActive || !isRunning || isCapReached()) break
 
             if (emergencyMode == "EMR") {
                 delay(600)
                 if (!isActive || !isRunning || isCapReached()) break
-                sendInstantPacketFor(nextCfg(), "EMR", deviceTag, partOfLoop = true)
+                sendInstantPacketFor(nextCfg(), NativeVault.PACKET_EMR, "EMR", true, deviceTag, partOfLoop = true)
             } else if (emergencyMode == "SEM") {
                 delay(600)
                 if (!isActive || !isRunning || isCapReached()) break
-                sendInstantPacketFor(nextCfg(), "SEM", deviceTag, partOfLoop = true)
+                sendInstantPacketFor(nextCfg(), NativeVault.PACKET_SEM, "SEM", true, deviceTag, partOfLoop = true)
                 emergencyMode = null
             }
 
@@ -454,7 +426,7 @@ class SimulatorService : Service() {
             if (cycle % 5 == 0) {
                 delay(600)
                 if (!isActive || !isRunning || isCapReached()) break
-                sendInstantPacketFor(nextCfg(), "HEL", deviceTag, partOfLoop = true)
+                sendInstantPacketFor(nextCfg(), NativeVault.PACKET_HEL, "HEL", false, deviceTag, partOfLoop = true)
             }
 
             if (!isActive || !isRunning || isCapReached()) break
@@ -464,52 +436,57 @@ class SimulatorService : Service() {
 
     private suspend fun CoroutineScope.runPersistentTcpWorker(
         deviceConfig: PacketConfig,
+        presetLabel: String,
         deviceTag: String,
         timeoutMs: Int,
-        retryDelayMs: Long,
-        packetBuilder: (PacketConfig) -> String
+        retryDelayMs: Long
     ) {
-        var workerSocket: Socket? = null
+        var workerFd = -1
         var seq = 0
         try {
             while (isActive && isRunning && !isCapReached()) {
-                workerSocket = ensureWorkerSocket(
-                    current = workerSocket,
-                    host = serverHost,
-                    port = serverPort,
+                workerFd = ensureWorkerFd(
+                    currentFd = workerFd,
+                    presetId = deviceConfig.presetId,
+                    presetLabel = presetLabel,
                     timeoutMs = timeoutMs,
                     retryDelayMs = retryDelayMs,
                     deviceTag = deviceTag
                 )
-                val sock = workerSocket ?: break
-                if (!isRunning || isCapReached()) break
+                if (workerFd < 0 || !isRunning || isCapReached()) break
 
                 seq = (seq % 999_999) + 1
-                val cfg = deviceConfig.copy(seqNum = seq)
-                val packet = packetBuilder(cfg)
+                val result = NativeVault.nativeSendFrame(
+                    fd = workerFd,
+                    presetId = deviceConfig.presetId,
+                    packetKind = NativeVault.PACKET_PVT,
+                    imei = deviceConfig.imei,
+                    vehicleReg = deviceConfig.vehicleReg,
+                    lat = deviceConfig.latitude,
+                    lon = deviceConfig.longitude,
+                    seqNum = seq,
+                    epochMs = System.currentTimeMillis()
+                )
 
-                try {
-                    val bytes = packet.toByteArray(Charsets.UTF_8)
-                    sock.getOutputStream().apply {
-                        write(bytes)
-                        flush()
-                    }
-                    val preview = if (packet.length > 76) packet.substring(0, 76) + "…" else packet.trimEnd()
+                if (result >= 1 || result == -3) {
                     val hitCap = recordPacketSentAndCheckCap(partOfLoop = true) { count ->
-                        "TX [${String.format(Locale.US, "%04d", count)}$deviceTag]: $preview"
+                        "TX #${String.format(Locale.US, "%04d", count)}$deviceTag sent"
                     }
-                    val eof = readServerReply(sock, waitMs = if (hitCap) 200 else 300, closeOnEof = true, deviceTag = deviceTag)
-                    if (eof) {
-                        workerSocket = null
+                    if (result == 2) {
+                        appendLog("RX$deviceTag: ACK received", TxLogLevel.SUCCESS)
+                    } else if (result == -3) {
+                        appendLog("Gateway closed connection$deviceTag — reconnecting", TxLogLevel.WARNING)
+                        closeTrackedFd(workerFd)
+                        workerFd = -1
                     }
                     if (hitCap) {
                         stopSimulatorLoop(autoStopped = true)
                         break
                     }
-                } catch (e: Exception) {
-                    appendLog("Send failed$deviceTag (${e.message}) — reconnecting…", TxLogLevel.ERROR)
-                    closeTrackedSocket(workerSocket)
-                    workerSocket = null
+                } else {
+                    appendLog("Send failed$deviceTag — reconnecting…", TxLogLevel.ERROR)
+                    closeTrackedFd(workerFd)
+                    workerFd = -1
                     continue
                 }
 
@@ -517,7 +494,7 @@ class SimulatorService : Service() {
                 delay(sendIntervalMs)
             }
         } finally {
-            closeTrackedSocket(workerSocket)
+            closeTrackedFd(workerFd)
         }
     }
 
@@ -538,11 +515,11 @@ class SimulatorService : Service() {
         if (autoStopped && !wasRunning) return
 
         loopJob?.cancel()
-        closeAllSockets()
+        closeAllFds()
         publishStatus(SimulatorStatus.STOPPED)
         if (autoStopped) {
             appendLog("Packet cap reached ($sentCount/$capCount) — Data Push auto-stopped.", TxLogLevel.WARNING)
-            updateNotification("Completed: $sentCount/$capCount packets (Cap reached)", force = true)
+            updateNotification("Completed: $sentCount/$capCount packets", force = true)
         } else {
             if (wasRunning) {
                 appendLog("Simulator Stopped.", TxLogLevel.WARNING)
@@ -551,106 +528,49 @@ class SimulatorService : Service() {
         }
     }
 
-    /**
-     * Direct socket connect-and-close send for VLTD & manual packet pushes.
-     */
     private suspend fun sendInstantPacketFor(
         cfg: PacketConfig,
-        packetType: String,
+        packetKind: Int,
+        packetLabel: String,
+        useEmergency: Boolean,
         deviceTag: String,
         partOfLoop: Boolean
     ) = withContext(Dispatchers.IO) {
-        val targetPort = if (packetType == "EMR" || packetType == "SEM") emergencyPort else serverPort
-        val packet = when (packetType) {
-            "LGN" -> Ais140Packet.buildLoginPacket(cfg)
-            "HEL" -> Ais140Packet.buildHealthPacket(cfg)
-            "EMR" -> Ais140Packet.buildEmergencyPacket(cfg, mode = "EMR")
-            "SEM" -> Ais140Packet.buildEmergencyPacket(cfg, mode = "SEM")
-            else -> Ais140Packet.buildPacketForProfile(cfg)
+        if (!NativeVault.ensureInitialized(applicationContext)) {
+            appendLog("Security check failed — frame blocked", TxLogLevel.ERROR)
+            return@withContext
         }
 
-        try {
-            var packetReply: String? = null
-            val sock = Socket()
-            registerSocket(sock)
-            try {
-                sock.soTimeout = 8_000
-                sock.connect(InetSocketAddress(serverHost, targetPort), 6_000)
-                val bytes = packet.toByteArray(Charsets.UTF_8)
-                sock.getOutputStream().apply {
-                    write(bytes)
-                    flush()
-                }
-                packetReply = readServerReplyText(sock, waitMs = 450)
-            } finally {
-                closeTrackedSocket(sock)
-            }
+        val result = NativeVault.nativeSendOneShot(
+            presetId = cfg.presetId,
+            useEmergency = useEmergency,
+            packetKind = packetKind,
+            imei = cfg.imei,
+            vehicleReg = cfg.vehicleReg,
+            lat = cfg.latitude,
+            lon = cfg.longitude,
+            seqNum = cfg.seqNum,
+            epochMs = System.currentTimeMillis(),
+            connectTimeoutMs = 6_000,
+            ioTimeoutMs = 8_000
+        )
 
-            val preview = if (packet.length > 76) packet.substring(0, 76) + "…" else packet.trimEnd()
+        if (result >= 1 || result == -3) {
             val hitCap = recordPacketSentAndCheckCap(partOfLoop = partOfLoop) { count ->
-                "TX [${String.format(Locale.US, "%04d", count)}/$packetType$deviceTag] -> :$targetPort: $preview"
+                "TX #${String.format(Locale.US, "%04d", count)} [$packetLabel]$deviceTag sent"
             }
-            packetReply?.let { appendLog("RX$deviceTag <- $it", TxLogLevel.SUCCESS) }
+            if (result == 2) {
+                appendLog("RX$deviceTag: ACK received", TxLogLevel.SUCCESS)
+            }
             if (hitCap) {
                 stopSimulatorLoop(autoStopped = true)
             }
-        } catch (e: Exception) {
-            appendLog("Send failed [$packetType$deviceTag] on :$targetPort: ${e.message}", TxLogLevel.ERROR)
+        } else {
+            appendLog("Send failed [$packetLabel$deviceTag] (code $result)", TxLogLevel.ERROR)
             if (isRunning) {
                 publishStatus(SimulatorStatus.ERROR)
             }
         }
-    }
-
-    private fun readServerReplyText(sock: Socket, waitMs: Int): String? {
-        return try {
-            sock.soTimeout = waitMs
-            val buf = ByteArray(1024)
-            val n = sock.getInputStream().read(buf)
-            if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim().ifEmpty { null } else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Reads reply bytes from a persistent worker socket; returns true if the server closed the socket (EOF).
-     */
-    private fun readServerReply(
-        sock: Socket,
-        waitMs: Int,
-        closeOnEof: Boolean,
-        deviceTag: String
-    ): Boolean {
-        val prevTimeout = try {
-            sock.soTimeout
-        } catch (_: Exception) {
-            8_000
-        }
-        try {
-            sock.soTimeout = waitMs
-            val buf = ByteArray(1024)
-            val n = sock.getInputStream().read(buf)
-            if (n > 0) {
-                val text = String(buf, 0, n, Charsets.UTF_8).trim()
-                if (text.isNotEmpty()) {
-                    appendLog("RX$deviceTag <- $text", TxLogLevel.SUCCESS)
-                }
-            } else if (n < 0 && closeOnEof) {
-                appendLog("Server closed TCP socket$deviceTag after TX (EOF) — will reconnect", TxLogLevel.WARNING)
-                closeTrackedSocket(sock)
-                return true
-            }
-        } catch (_: SocketTimeoutException) {
-            // Normal when server accepts TCP payload without returning an immediate inline ACK string.
-        } catch (_: Exception) {
-        } finally {
-            try {
-                sock.soTimeout = prevTimeout
-            } catch (_: Exception) {
-            }
-        }
-        return false
     }
 
     private fun appendLog(message: String, level: TxLogLevel) {
