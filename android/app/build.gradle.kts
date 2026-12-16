@@ -167,7 +167,7 @@ android {
     ndkVersion = "27.3.13750724"
 
     defaultConfig {
-        applicationId = "com.ais140.simulator"
+        applicationId = "com.vandetrack.ais140"
         minSdk = 24
         targetSdk = 35
         val ciVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 1
